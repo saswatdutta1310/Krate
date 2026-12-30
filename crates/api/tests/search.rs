@@ -298,3 +298,178 @@ async fn ranked_search_trigram_and_bound_cursors() {
         .expect("resp");
     assert_eq!(empty_q.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn facets_price_sorting_and_sort_bound_cursors() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let app = build_router(state);
+    let tag = Uuid::new_v4().simple().to_string();
+    let vendor_id = create_test_vendor(&pool, &tag).await;
+    let token = format!("nimbus{tag}");
+
+    let cheap_id = insert_published_product(
+        &pool,
+        vendor_id,
+        TestProduct {
+            slug: &format!("cheap-{tag}"),
+            name: &format!("{token} Lite"),
+            summary: "Entry tier",
+            description: "Entry tier tool.",
+            category: "cli-tools",
+            unit_price_amount: 1200,
+        },
+    )
+    .await;
+    let mid_id = insert_published_product(
+        &pool,
+        vendor_id,
+        TestProduct {
+            slug: &format!("mid-{tag}"),
+            name: &format!("{token} Core"),
+            summary: "Standard tier",
+            description: "Core tier tool.",
+            category: "cli-tools",
+            unit_price_amount: 2500,
+        },
+    )
+    .await;
+    let pricey_id = insert_published_product(
+        &pool,
+        vendor_id,
+        TestProduct {
+            slug: &format!("pricey-{tag}"),
+            name: &format!("{token} Enterprise"),
+            summary: "Full suite",
+            description: "Enterprise tier tool.",
+            category: "observability",
+            unit_price_amount: 8900,
+        },
+    )
+    .await;
+
+    // 1. Price ascending with limit=2 and facet counts.
+    let asc1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/search?q={token}&sort=price_asc&limit=2"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(asc1_resp.status(), StatusCode::OK);
+    let asc1 = body_json(asc1_resp).await;
+    let asc1_items = asc1["items"].as_array().expect("items");
+    assert_eq!(asc1_items.len(), 2);
+    assert_eq!(
+        asc1_items[0]["id"].as_str(),
+        Some(cheap_id.to_string().as_str())
+    );
+    assert_eq!(
+        asc1_items[1]["id"].as_str(),
+        Some(mid_id.to_string().as_str())
+    );
+    assert_eq!(asc1["page"]["has_more"], true);
+
+    let facets = asc1["facets"]["categories"].as_array().expect("facets");
+    assert_eq!(facets.len(), 2);
+    assert_eq!(facets[0]["value"], "cli-tools");
+    assert_eq!(facets[0]["count"], 2);
+    assert_eq!(facets[1]["value"], "observability");
+    assert_eq!(facets[1]["count"], 1);
+
+    let asc_cursor = asc1["page"]["next_cursor"].as_str().expect("cursor");
+
+    // 2. Page 2 of price_asc returns pricey_id.
+    let asc2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/search?q={token}&sort=price_asc&limit=2&cursor={asc_cursor}"
+                ))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(asc2_resp.status(), StatusCode::OK);
+    let asc2 = body_json(asc2_resp).await;
+    let asc2_items = asc2["items"].as_array().expect("items");
+    assert_eq!(asc2_items.len(), 1);
+    assert_eq!(
+        asc2_items[0]["id"].as_str(),
+        Some(pricey_id.to_string().as_str())
+    );
+    assert_eq!(asc2["page"]["has_more"], false);
+
+    // 3. Reusing price_asc cursor with price_desc fails with 400 INVALID_CURSOR.
+    let mismatch_sort = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/search?q={token}&sort=price_desc&cursor={asc_cursor}"
+                ))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(mismatch_sort.status(), StatusCode::BAD_REQUEST);
+    let mismatch_body = body_json(mismatch_sort).await;
+    assert_eq!(mismatch_body["code"], "INVALID_CURSOR");
+
+    // 4. Price descending orders pricey -> mid -> cheap, and facets stay unfiltered when category is set.
+    let desc_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/search?q={token}&category=cli-tools&sort=price_desc"
+                ))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(desc_resp.status(), StatusCode::OK);
+    let desc = body_json(desc_resp).await;
+    let desc_items = desc["items"].as_array().expect("items");
+    assert_eq!(desc_items.len(), 2);
+    assert_eq!(
+        desc_items[0]["id"].as_str(),
+        Some(mid_id.to_string().as_str())
+    );
+    assert_eq!(
+        desc_items[1]["id"].as_str(),
+        Some(cheap_id.to_string().as_str())
+    );
+    assert_eq!(
+        desc["facets"]["categories"]
+            .as_array()
+            .expect("facets")
+            .len(),
+        2
+    );
+
+    // 5. Invalid sort returns 422.
+    let bad_sort = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/search?q={token}&sort=popular"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(bad_sort.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}

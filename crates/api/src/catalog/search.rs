@@ -11,7 +11,7 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 use super::vendor::load_price_version;
-use super::{PageInfoDto, ProductPageDto, ProductSummaryDto};
+use super::{FacetCountDto, PageInfoDto, ProductSummaryDto, SearchFacetsDto, SearchPageDto};
 
 const SEARCH_CANDIDATE_CAP: i64 = 1000;
 const CURSOR_VERSION: u8 = 1;
@@ -20,12 +20,29 @@ const CURSOR_VERSION: u8 = 1;
 #[serde(rename_all = "snake_case")]
 pub enum SearchSort {
     Relevance,
+    PriceAsc,
+    PriceDesc,
 }
 
 impl SearchSort {
     fn as_str(self) -> &'static str {
         match self {
             Self::Relevance => "relevance",
+            Self::PriceAsc => "price_asc",
+            Self::PriceDesc => "price_desc",
+        }
+    }
+
+    fn parse(raw: Option<&str>) -> Result<Self, ApiError> {
+        match raw.map(str::trim).filter(|s| !s.is_empty()) {
+            None | Some("relevance") => Ok(Self::Relevance),
+            Some("price_asc") => Ok(Self::PriceAsc),
+            Some("price_desc") => Ok(Self::PriceDesc),
+            Some(_) => Err(ApiError::unprocessable(
+                "INVALID_SORT",
+                "Sort must be one of: relevance, price_asc, price_desc.",
+                vec![],
+            )),
         }
     }
 }
@@ -34,6 +51,7 @@ impl SearchSort {
 pub struct SearchQuery {
     pub q: Option<String>,
     pub category: Option<String>,
+    pub sort: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<i64>,
 }
@@ -44,6 +62,7 @@ struct SearchCursor {
     query_hash: String,
     sort: SearchSort,
     rank_score: Option<f64>,
+    price_amount: Option<i64>,
     id: Uuid,
 }
 
@@ -95,29 +114,218 @@ fn decode_cursor(
             "Pagination cursor does not match the current query or sort.",
         ));
     }
-    match cursor.rank_score {
-        Some(score) if score.is_finite() => {}
-        _ => {
-            return Err(ApiError::bad_request(
-                "INVALID_CURSOR",
-                "Invalid pagination cursor.",
-            ));
+
+    match expected_sort {
+        SearchSort::Relevance => match cursor.rank_score {
+            Some(score) if score.is_finite() => {}
+            _ => {
+                return Err(ApiError::bad_request(
+                    "INVALID_CURSOR",
+                    "Invalid pagination cursor.",
+                ));
+            }
+        },
+        SearchSort::PriceAsc | SearchSort::PriceDesc => {
+            if cursor.price_amount.is_none() {
+                return Err(ApiError::bad_request(
+                    "INVALID_CURSOR",
+                    "Invalid pagination cursor.",
+                ));
+            }
         }
     }
 
     Ok(cursor)
 }
 
+async fn fetch_category_facets(pool: &PgPool, q: &str) -> Result<Vec<FacetCountDto>, ApiError> {
+    let rows = sqlx::query(
+        "WITH tsq AS (
+             SELECT websearch_to_tsquery('english', $1) AS query
+         )
+         SELECT p.category AS value, COUNT(*)::bigint AS count
+         FROM products p, tsq
+         WHERE p.state = 'published'
+           AND p.demo_id IS NULL
+           AND (p.search_tsv @@ tsq.query OR p.name % $1 OR $1 <% p.name)
+         GROUP BY p.category
+         ORDER BY count DESC, p.category ASC",
+    )
+    .bind(q)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to load search facets"))?;
+
+    rows.into_iter()
+        .map(|row| {
+            Ok(FacetCountDto {
+                value: row
+                    .try_get("value")
+                    .map_err(|_| ApiError::internal("invalid facet row"))?,
+                count: row
+                    .try_get("count")
+                    .map_err(|_| ApiError::internal("invalid facet row"))?,
+            })
+        })
+        .collect()
+}
+
+async fn fetch_search_rows(
+    pool: &PgPool,
+    q: &str,
+    category: Option<&str>,
+    sort: SearchSort,
+    cursor: Option<&SearchCursor>,
+    limit: i64,
+) -> Result<Vec<sqlx::postgres::PgRow>, ApiError> {
+    let cursor_id = cursor.map(|c| c.id);
+
+    let rows = match sort {
+        SearchSort::Relevance => {
+            let cursor_rank = cursor.and_then(|c| c.rank_score);
+            sqlx::query(
+                "WITH tsq AS (
+                     SELECT websearch_to_tsquery('english', $1) AS query
+                 ),
+                 ranked_candidates AS (
+                     SELECT p.id,
+                            p.vendor_id,
+                            p.slug,
+                            p.name,
+                            p.summary,
+                            p.category,
+                            p.state,
+                            p.version,
+                            p.active_price_version_id,
+                            (
+                                COALESCE(ts_rank_cd(p.search_tsv, tsq.query), 0.0)::double precision * 2.0
+                                + GREATEST(similarity(p.name, $1), word_similarity($1, p.name))::double precision
+                            ) AS rank_score
+                     FROM products p, tsq
+                     WHERE p.state = 'published'
+                       AND p.demo_id IS NULL
+                       AND (p.search_tsv @@ tsq.query OR p.name % $1 OR $1 <% p.name)
+                       AND ($2::text IS NULL OR p.category = $2)
+                     ORDER BY rank_score DESC, p.id ASC
+                     LIMIT $3
+                 )
+                 SELECT c.id, c.vendor_id, v.name AS vendor_name, c.slug, c.name, c.summary,
+                        c.category, c.state, c.version, c.active_price_version_id,
+                        c.rank_score,
+                        NULL::bigint AS sort_price
+                 FROM ranked_candidates c
+                 JOIN vendors v ON v.id = c.vendor_id
+                 WHERE (
+                     $4::double precision IS NULL
+                     OR c.rank_score < $4
+                     OR (c.rank_score = $4 AND c.id > $5)
+                 )
+                 ORDER BY c.rank_score DESC, c.id ASC
+                 LIMIT $6",
+            )
+            .bind(q)
+            .bind(category)
+            .bind(SEARCH_CANDIDATE_CAP)
+            .bind(cursor_rank)
+            .bind(cursor_id)
+            .bind(limit + 1)
+            .fetch_all(pool)
+            .await
+            .map_err(|_| ApiError::internal("failed to search products"))?
+        }
+        SearchSort::PriceAsc | SearchSort::PriceDesc => {
+            let cursor_price = cursor.and_then(|c| c.price_amount);
+            let is_asc = sort == SearchSort::PriceAsc;
+            let null_fallback: i64 = if is_asc { i64::MAX } else { -1 };
+            let order_clause = if is_asc {
+                "c.sort_price ASC, c.id ASC"
+            } else {
+                "c.sort_price DESC, c.id ASC"
+            };
+            let cmp_op = if is_asc { ">" } else { "<" };
+
+            let sql = format!(
+                "WITH tsq AS (
+                     SELECT websearch_to_tsquery('english', $1) AS query
+                 ),
+                 ranked_candidates AS (
+                     SELECT p.id,
+                            p.vendor_id,
+                            p.slug,
+                            p.name,
+                            p.summary,
+                            p.category,
+                            p.state,
+                            p.version,
+                            p.active_price_version_id,
+                            (
+                                COALESCE(ts_rank_cd(p.search_tsv, tsq.query), 0.0)::double precision * 2.0
+                                + GREATEST(similarity(p.name, $1), word_similarity($1, p.name))::double precision
+                            ) AS rank_score
+                     FROM products p, tsq
+                     WHERE p.state = 'published'
+                       AND p.demo_id IS NULL
+                       AND (p.search_tsv @@ tsq.query OR p.name % $1 OR $1 <% p.name)
+                       AND ($2::text IS NULL OR p.category = $2)
+                     ORDER BY rank_score DESC, p.id ASC
+                     LIMIT $3
+                 ),
+                 priced_candidates AS (
+                     SELECT rc.*,
+                            COALESCE(tier.unit_price_amount, $4::bigint) AS sort_price
+                     FROM ranked_candidates rc
+                     LEFT JOIN LATERAL (
+                         SELECT pt.unit_price_amount
+                         FROM price_tiers pt
+                         WHERE pt.price_version_id = rc.active_price_version_id
+                         ORDER BY pt.min_qty ASC
+                         LIMIT 1
+                     ) tier ON TRUE
+                 )
+                 SELECT c.id, c.vendor_id, v.name AS vendor_name, c.slug, c.name, c.summary,
+                        c.category, c.state, c.version, c.active_price_version_id,
+                        c.rank_score,
+                        c.sort_price
+                 FROM priced_candidates c
+                 JOIN vendors v ON v.id = c.vendor_id
+                 WHERE (
+                     $5::bigint IS NULL
+                     OR c.sort_price {cmp_op} $5
+                     OR (c.sort_price = $5 AND c.id > $6)
+                 )
+                 ORDER BY {order_clause}
+                 LIMIT $7"
+            );
+
+            sqlx::query(&sql)
+                .bind(q)
+                .bind(category)
+                .bind(SEARCH_CANDIDATE_CAP)
+                .bind(null_fallback)
+                .bind(cursor_price)
+                .bind(cursor_id)
+                .bind(limit + 1)
+                .fetch_all(pool)
+                .await
+                .map_err(|_| ApiError::internal("failed to search products"))?
+        }
+    };
+
+    Ok(rows)
+}
+
 async fn build_search_page(
     pool: &PgPool,
     rows: Vec<sqlx::postgres::PgRow>,
+    facets: Vec<FacetCountDto>,
     limit: i64,
     query_hash: &str,
     sort: SearchSort,
-) -> Result<ProductPageDto, ApiError> {
+) -> Result<SearchPageDto, ApiError> {
     let has_more = rows.len() as i64 > limit;
     let mut items = Vec::new();
     let mut last_rank_score: Option<f64> = None;
+    let mut last_price_amount: Option<i64> = None;
 
     for row in rows.into_iter().take(limit as usize) {
         let pv_id: Option<Uuid> = row
@@ -127,10 +335,12 @@ async fn build_search_page(
             Some(id) => Some(load_price_version(pool, id).await?),
             None => None,
         };
-        last_rank_score = Some(
-            row.try_get("rank_score")
-                .map_err(|_| ApiError::internal("invalid search row"))?,
-        );
+        last_rank_score = row
+            .try_get("rank_score")
+            .map_err(|_| ApiError::internal("invalid search row"))?;
+        last_price_amount = row
+            .try_get("sort_price")
+            .map_err(|_| ApiError::internal("invalid search row"))?;
         items.push(ProductSummaryDto {
             id: row
                 .try_get("id")
@@ -170,6 +380,7 @@ async fn build_search_page(
                 query_hash: query_hash.to_string(),
                 sort,
                 rank_score: last_rank_score,
+                price_amount: last_price_amount,
                 id: last.id,
             })?),
             None => None,
@@ -178,19 +389,20 @@ async fn build_search_page(
         None
     };
 
-    Ok(ProductPageDto {
+    Ok(SearchPageDto {
         items,
         page: PageInfoDto {
             next_cursor,
             has_more,
         },
+        facets: SearchFacetsDto { categories: facets },
     })
 }
 
 pub async fn search_products(
     State(state): State<AppState>,
     Query(query): Query<SearchQuery>,
-) -> Result<Json<ProductPageDto>, ApiError> {
+) -> Result<Json<SearchPageDto>, ApiError> {
     let q = query
         .q
         .as_deref()
@@ -205,7 +417,7 @@ pub async fn search_products(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let sort = SearchSort::Relevance;
+    let sort = SearchSort::parse(query.sort.as_deref())?;
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let query_hash = compute_query_hash(q, category, sort);
 
@@ -215,61 +427,19 @@ pub async fn search_products(
         .map(|raw| decode_cursor(raw, &query_hash, sort))
         .transpose()?;
 
-    let (cursor_rank, cursor_id) = match &decoded_cursor {
-        Some(c) => (c.rank_score, Some(c.id)),
-        None => (None, None),
-    };
+    let (rows, facets) = tokio::try_join!(
+        fetch_search_rows(
+            &state.pool,
+            q,
+            category,
+            sort,
+            decoded_cursor.as_ref(),
+            limit
+        ),
+        fetch_category_facets(&state.pool, q),
+    )?;
 
-    let rows = sqlx::query(
-        "WITH tsq AS (
-             SELECT websearch_to_tsquery('english', $1) AS query
-         ),
-         ranked_candidates AS (
-             SELECT p.id,
-                    p.vendor_id,
-                    p.slug,
-                    p.name,
-                    p.summary,
-                    p.category,
-                    p.state,
-                    p.version,
-                    p.active_price_version_id,
-                    (
-                        COALESCE(ts_rank_cd(p.search_tsv, tsq.query), 0.0)::double precision * 2.0
-                        + GREATEST(similarity(p.name, $1), word_similarity($1, p.name))::double precision
-                    ) AS rank_score
-             FROM products p, tsq
-             WHERE p.state = 'published'
-               AND p.demo_id IS NULL
-               AND (p.search_tsv @@ tsq.query OR p.name % $1 OR $1 <% p.name)
-               AND ($2::text IS NULL OR p.category = $2)
-             ORDER BY rank_score DESC, p.id ASC
-             LIMIT $3
-         )
-         SELECT c.id, c.vendor_id, v.name AS vendor_name, c.slug, c.name, c.summary,
-                c.category, c.state, c.version, c.active_price_version_id,
-                c.rank_score
-         FROM ranked_candidates c
-         JOIN vendors v ON v.id = c.vendor_id
-         WHERE (
-             $4::double precision IS NULL
-             OR c.rank_score < $4
-             OR (c.rank_score = $4 AND c.id > $5)
-         )
-         ORDER BY c.rank_score DESC, c.id ASC
-         LIMIT $6",
-    )
-    .bind(q)
-    .bind(category)
-    .bind(SEARCH_CANDIDATE_CAP)
-    .bind(cursor_rank)
-    .bind(cursor_id)
-    .bind(limit + 1)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|_| ApiError::internal("failed to search products"))?;
-
-    let page = build_search_page(&state.pool, rows, limit, &query_hash, sort).await?;
+    let page = build_search_page(&state.pool, rows, facets, limit, &query_hash, sort).await?;
     Ok(Json(page))
 }
 
@@ -281,7 +451,7 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
-    fn cursor_binds_to_query_and_category() {
+    fn cursor_binds_to_query_category_and_sort() {
         let id = Uuid::new_v4();
         let hash = compute_query_hash("profiler", Some("cli-tools"), SearchSort::Relevance);
         let token = encode_cursor(&SearchCursor {
@@ -289,6 +459,7 @@ mod tests {
             query_hash: hash.clone(),
             sort: SearchSort::Relevance,
             rank_score: Some(1.25),
+            price_amount: None,
             id,
         })
         .expect("encode");
@@ -303,5 +474,23 @@ mod tests {
 
         let other_cat_hash = compute_query_hash("profiler", None, SearchSort::Relevance);
         assert!(decode_cursor(&token, &other_cat_hash, SearchSort::Relevance).is_err());
+
+        let other_sort_hash =
+            compute_query_hash("profiler", Some("cli-tools"), SearchSort::PriceAsc);
+        assert!(decode_cursor(&token, &other_sort_hash, SearchSort::PriceAsc).is_err());
+    }
+
+    #[test]
+    fn search_sort_parses_and_rejects_invalid() {
+        assert_eq!(SearchSort::parse(None).unwrap(), SearchSort::Relevance);
+        assert_eq!(
+            SearchSort::parse(Some("price_asc")).unwrap(),
+            SearchSort::PriceAsc
+        );
+        assert_eq!(
+            SearchSort::parse(Some("price_desc")).unwrap(),
+            SearchSort::PriceDesc
+        );
+        assert!(SearchSort::parse(Some("newest")).is_err());
     }
 }

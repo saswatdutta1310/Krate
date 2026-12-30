@@ -68,3 +68,21 @@ pub struct ProductPageDto {
     pub items: Vec<ProductSummaryDto>,
     pub page: PageInfoDto,
 }
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FacetCountDto {
+    pub value: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchFacetsDto {
+    pub categories: Vec<FacetCountDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SearchPageDto {
+    pub items: Vec<ProductSummaryDto>,
+    pub page: PageInfoDto,
+    pub facets: SearchFacetsDto,
+}
