@@ -10,6 +10,7 @@ pub mod inventory;
 pub mod licenses;
 pub mod middleware;
 pub mod rate_limit;
+pub mod realtime;
 pub mod state;
 
 use axum::middleware::{from_fn, from_fn_with_state};
@@ -104,6 +105,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/crates/{crateId}/seats/me",
             axum::routing::delete(crates::seats::leave_seat),
+        )
+        .route(
+            "/api/v1/events/crates/{crateId}",
+            get(realtime::stream_crate_events),
         )
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(

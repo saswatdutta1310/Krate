@@ -22,6 +22,7 @@ use crate::idempotency::{
     begin_idempotent, complete_idempotent, hash_request_body, require_idempotency_key,
     IdempotencyOutcome,
 };
+use crate::realtime::notify_crate_updated;
 use crate::state::AppState;
 
 use self::dto::{
@@ -424,6 +425,7 @@ pub async fn create_crate(
         }),
     )
     .await?;
+    notify_crate_updated(&mut tx, crate_id).await?;
     let payload = complete_idempotent(
         &mut tx,
         auth_user.id,

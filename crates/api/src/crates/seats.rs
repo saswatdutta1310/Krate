@@ -17,6 +17,7 @@ use crate::idempotency::{
     IdempotencyOutcome,
 };
 use crate::inventory::reservation::{release_reserved_key, reserve_available_key};
+use crate::realtime::notify_crate_updated;
 use crate::state::AppState;
 
 use super::dto::{CrateSeatDto, JoinCrateRequest, JoinCrateResponseDto};
@@ -199,6 +200,8 @@ pub(crate) async fn claim_seat_tx(
         }),
     )
     .await?;
+
+    notify_crate_updated(conn, crate_id).await?;
 
     Ok(ClaimedSeat {
         seat_id,
@@ -584,6 +587,8 @@ pub async fn join_crate(
     )
     .await?;
 
+    notify_crate_updated(&mut tx2, crate_id).await?;
+
     tx2.commit()
         .await
         .map_err(|_| ApiError::internal("failed to commit seat authorization"))?;
@@ -712,6 +717,8 @@ pub async fn leave_seat(
         serde_json::json!({ "seat_id": seat_id, "payment_id": payment_id }),
     )
     .await?;
+
+    notify_crate_updated(&mut tx1, crate_id).await?;
 
     tx1.commit()
         .await
@@ -939,6 +946,7 @@ pub async fn cancel_crate(
     }
 
     let detail = load_crate_detail(&mut tx2, crate_id).await?;
+    notify_crate_updated(&mut tx2, crate_id).await?;
     let payload =
         complete_idempotent(&mut tx2, auth_user.id, &idem_key, StatusCode::OK, &detail).await?;
 

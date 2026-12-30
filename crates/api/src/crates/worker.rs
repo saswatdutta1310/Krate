@@ -11,6 +11,7 @@ use crate::audit::record_audit_event;
 use crate::crates::{build_price_schedule, load_crate_tiers};
 use crate::error::ApiError;
 use crate::inventory::reservation::{issue_reserved_key, release_reserved_key};
+use crate::realtime::notify_crate_updated;
 use crate::state::AppState;
 
 pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiError> {
@@ -143,6 +144,7 @@ pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiE
                 serde_json::json!({ "state": "LOCKED", "authorized_seats": authorized_seats }),
             )
             .await?;
+            notify_crate_updated(&mut tx, crate_id).await?;
             locked_ids.push(crate_id);
         }
 
@@ -270,6 +272,7 @@ pub async fn expire_unfilled_crates(state: &AppState) -> Result<Vec<Uuid>, ApiEr
             serde_json::json!({ "state": "EXPIRED", "authorized_seats": authorized_seats }),
         )
         .await?;
+        notify_crate_updated(&mut tx, crate_id).await?;
 
         let seat_rows = sqlx::query(
             "SELECT cs.id AS seat_id, p.id AS payment_id, p.state AS payment_state, p.psp_payment_id
@@ -402,6 +405,7 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                 serde_json::json!({ "state": "CAPTURING" }),
             )
             .await?;
+            notify_crate_updated(&mut tx, crate_id).await?;
         }
 
         tx.commit()
@@ -709,6 +713,7 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                     }),
                 )
                 .await?;
+                notify_crate_updated(&mut tx, crate_id).await?;
 
                 settled_ids.push(crate_id);
             }
@@ -774,6 +779,7 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                     }),
                 )
                 .await?;
+                notify_crate_updated(&mut tx, crate_id).await?;
             }
         }
 
@@ -942,6 +948,7 @@ pub async fn unwind_failed_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErro
                     serde_json::json!({ "state": "FAILED" }),
                 )
                 .await?;
+                notify_crate_updated(&mut tx, crate_id).await?;
 
                 failed_crate_ids.push(crate_id);
             }

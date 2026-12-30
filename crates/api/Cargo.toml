@@ -9,6 +9,7 @@ argon2 = "0.5"
 axum = "0.8"
 base64 = "0.22"
 domain = { path = "../domain" }
+futures-util = "0.3"
 http = "1"
 jsonwebtoken = "9"
 mock-psp = { path = "../mock-psp" }
