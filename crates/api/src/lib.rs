@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod catalog;
+pub mod checkout;
 pub mod config;
 pub mod error;
 pub mod idempotency;
@@ -79,6 +80,9 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/vendor/products/{productId}/inventory/ledger",
             get(inventory::list_inventory_ledger),
         )
+        .route("/api/v1/checkout/solo", post(checkout::solo_checkout))
+        .route("/api/v1/checkout/orders", get(checkout::list_orders))
+        .route("/api/v1/checkout/orders/{orderId}", get(checkout::get_order))
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))
         .with_state(state)
