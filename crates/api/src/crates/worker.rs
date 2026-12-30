@@ -3,7 +3,7 @@ use domain::{
     decide_partial_capture, CaptureDecision, CaptureOutcome, CrateEvent, CrateState, Money,
     SeatCaptureResult,
 };
-use psp::{CaptureRequest, PspError, VoidRequest};
+use psp::{CaptureRequest, PspError, RefundRequest, VoidRequest};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -656,8 +656,55 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
 
                 settled_ids.push(crate_id);
             }
-            CaptureDecision::Unwind { .. } => {
-                // Handled in unwind commit.
+            CaptureDecision::Unwind {
+                refund_seat_ids,
+                failed_seat_ids,
+            } => {
+                CrateState::Capturing
+                    .transition(CrateEvent::CapturesResolved {
+                        captured_seats: u32::try_from(refund_seat_ids.len()).unwrap_or(0),
+                        min_seats: min_u32,
+                    })
+                    .map_err(|e| ApiError::internal(format!("invalid transition: {e}")))?;
+
+                for failed_str in &failed_seat_ids {
+                    let failed_id = Uuid::parse_str(failed_str)
+                        .map_err(|_| ApiError::internal("invalid failed seat id"))?;
+                    sqlx::query(
+                        "UPDATE crate_seats
+                         SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
+                         WHERE id = $1",
+                    )
+                    .bind(failed_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to drop failed seat"))?;
+                    release_reserved_key(&mut tx, failed_id, &format!("unwind-fail:{failed_id}"))
+                        .await?;
+                }
+
+                for refund_str in &refund_seat_ids {
+                    let refund_seat_id = Uuid::parse_str(refund_str)
+                        .map_err(|_| ApiError::internal("invalid refund seat id"))?;
+                    sqlx::query(
+                        "UPDATE payments p
+                         SET state = 'REFUNDING', updated_at = clock_timestamp()
+                         FROM orders o
+                         WHERE o.id = p.order_id AND o.seat_id = $1 AND p.state = 'CAPTURED'",
+                    )
+                    .bind(refund_seat_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to mark payment refunding"))?;
+                }
+
+                sqlx::query(
+                    "UPDATE crates SET state = 'UNWINDING', version = version + 1 WHERE id = $1",
+                )
+                .bind(crate_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ApiError::internal("failed to mark crate unwinding"))?;
             }
         }
 
@@ -667,4 +714,165 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
     }
 
     Ok(settled_ids)
+}
+
+pub async fn unwind_failed_crates(state: &AppState) -> Result<Vec<Uuid>, ApiError> {
+    let unwinding_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM crates WHERE demo_id IS NULL AND state = 'UNWINDING' ORDER BY id ASC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to query unwinding crates"))?;
+
+    let mut failed_crate_ids = Vec::new();
+
+    for crate_id in unwinding_ids {
+        let seat_rows = sqlx::query(
+            "SELECT cs.id AS seat_id, p.id AS payment_id, p.psp_payment_id,
+                    COALESCE(p.captured_amount, p.authorized_amount) AS refund_amount,
+                    trim(p.currency) AS currency
+             FROM crate_seats cs
+             JOIN orders o ON o.seat_id = cs.id
+             JOIN payments p ON p.order_id = o.id
+             WHERE cs.crate_id = $1
+               AND cs.status = 'ACTIVE'
+               AND p.state IN ('REFUNDING', 'CAPTURED', 'UNKNOWN')
+             ORDER BY cs.joined_at ASC, cs.id ASC",
+        )
+        .bind(crate_id)
+        .fetch_all(&state.pool)
+        .await
+        .map_err(|_| ApiError::internal("failed to load seats for unwind"))?;
+
+        let mut any_pending = false;
+
+        for srow in seat_rows {
+            let seat_id: Uuid = srow
+                .try_get("seat_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let payment_id: Uuid = srow
+                .try_get("payment_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let psp_payment_id: Option<String> = srow
+                .try_get("psp_payment_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let refund_amount: i64 = srow
+                .try_get("refund_amount")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let currency: String = srow
+                .try_get("currency")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+
+            let Some(psp_id) = psp_payment_id else {
+                any_pending = true;
+                continue;
+            };
+
+            let money = Money::try_new(refund_amount, &currency)
+                .map_err(|e| ApiError::internal(format!("invalid refund money: {e}")))?;
+
+            let refund_res = state
+                .psp
+                .refund(RefundRequest {
+                    psp_payment_id: psp_id,
+                    amount: money,
+                    idempotency_key: format!("refund:{payment_id}"),
+                })
+                .await;
+
+            match refund_res {
+                Ok(_) => {
+                    let mut tx = state
+                        .pool
+                        .begin()
+                        .await
+                        .map_err(|_| ApiError::internal("failed to begin refund save tx"))?;
+
+                    sqlx::query(
+                        "UPDATE payments SET state = 'REFUNDED', updated_at = clock_timestamp()
+                         WHERE id = $1",
+                    )
+                    .bind(payment_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to mark payment refunded"))?;
+
+                    sqlx::query(
+                        "UPDATE crate_seats
+                         SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
+                         WHERE id = $1",
+                    )
+                    .bind(seat_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to drop refunded seat"))?;
+
+                    release_reserved_key(&mut tx, seat_id, &format!("refund:{payment_id}")).await?;
+
+                    tx.commit()
+                        .await
+                        .map_err(|_| ApiError::internal("failed to commit refund save tx"))?;
+                }
+                Err(_) => {
+                    // Keep payment in REFUNDING so the next worker tick retries.
+                    any_pending = true;
+                }
+            }
+        }
+
+        if any_pending {
+            continue;
+        }
+
+        let mut tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|_| ApiError::internal("failed to begin finalize unwind tx"))?;
+
+        let locked_state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM crates WHERE id = $1 AND state = 'UNWINDING' FOR UPDATE SKIP LOCKED",
+        )
+        .bind(crate_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to lock unwinding crate"))?;
+
+        if locked_state.is_some() {
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*)::bigint
+                 FROM crate_seats cs
+                 JOIN orders o ON o.seat_id = cs.id
+                 JOIN payments p ON p.order_id = o.id
+                 WHERE cs.crate_id = $1 AND cs.status = 'ACTIVE'
+                   AND p.state IN ('REFUNDING', 'CAPTURED', 'UNKNOWN')",
+            )
+            .bind(crate_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to check remaining refunds"))?;
+
+            if remaining == 0 {
+                CrateState::Unwinding
+                    .transition(CrateEvent::UnwindCompleted)
+                    .map_err(|e| ApiError::internal(format!("invalid transition: {e}")))?;
+
+                sqlx::query(
+                    "UPDATE crates SET state = 'FAILED', version = version + 1 WHERE id = $1",
+                )
+                .bind(crate_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ApiError::internal("failed to mark crate failed"))?;
+
+                failed_crate_ids.push(crate_id);
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("failed to commit finalize unwind tx"))?;
+    }
+
+    Ok(failed_crate_ids)
 }
