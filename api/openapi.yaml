@@ -760,6 +760,686 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /crates:
+    get:
+      tags: [Crates]
+      summary: List crates hosted or joined by the authenticated user
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: state
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/CrateState'
+      responses:
+        '200':
+          description: Paginated list of crates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CratePage'
+              example:
+                items:
+                  - id: crt_01JX8300000000000000000001
+                    code: 7K4M9P
+                    product_id: prd_01JX8100000000000000000001
+                    product_name: Forge Profiler Pro
+                    price_version_id: pvr_01JX8100000000000000000010
+                    host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                    min_seats: 5
+                    max_seats: 15
+                    authorized_seats: 6
+                    current_unit_price:
+                      amount: 3900
+                      currency: USD
+                    promised_max_unit_price:
+                      amount: 3900
+                      currency: USD
+                    state: OPEN
+                    version: 7
+                    expires_at: '2026-12-31T08:50:00Z'
+                    created_at: '2026-12-30T08:50:00Z'
+                page:
+                  next_cursor: null
+                  has_more: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Crates]
+      summary: Create a new group checkout crate pinning the active price version
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCrateRequest'
+            example:
+              product_id: prd_01JX8100000000000000000001
+              min_seats: 5
+              max_seats: 15
+              duration_hours: 24
+      responses:
+        '201':
+          description: Crate created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrateDetail'
+              example:
+                id: crt_01JX8300000000000000000001
+                code: 7K4M9P
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                price_version_id: pvr_01JX8100000000000000000010
+                host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                min_seats: 5
+                max_seats: 15
+                authorized_seats: 0
+                current_unit_price:
+                  amount: 3900
+                  currency: USD
+                promised_max_unit_price:
+                  amount: 3900
+                  currency: USD
+                state: OPEN
+                version: 1
+                expires_at: '2026-12-31T08:50:00Z'
+                created_at: '2026-12-30T08:50:00Z'
+                tiers:
+                  - id: ptr_01JX8100000000000000000101
+                    min_qty: 1
+                    unit_price:
+                      amount: 4900
+                      currency: USD
+                  - id: ptr_01JX8100000000000000000102
+                    min_qty: 5
+                    unit_price:
+                      amount: 3900
+                      currency: USD
+                  - id: ptr_01JX8100000000000000000103
+                    min_qty: 15
+                    unit_price:
+                      amount: 2900
+                      currency: USD
+                seats: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /crates/code/{code}:
+    get:
+      tags: [Crates]
+      summary: Preview a crate using its 6-character Crockford base32 code
+      parameters:
+        - name: code
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[0-9A-HJKMNP-TV-Z]{6}$'
+          example: 7K4M9P
+      responses:
+        '200':
+          description: Public crate preview for joining
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CratePreview'
+              example:
+                id: crt_01JX8300000000000000000001
+                code: 7K4M9P
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                vendor_name: ForgeWorks
+                min_seats: 5
+                max_seats: 15
+                authorized_seats: 6
+                current_unit_price:
+                  amount: 3900
+                  currency: USD
+                promised_max_unit_price:
+                  amount: 3900
+                  currency: USD
+                state: OPEN
+                version: 7
+                expires_at: '2026-12-31T08:50:00Z'
+                tiers:
+                  - id: ptr_01JX8100000000000000000101
+                    min_qty: 1
+                    unit_price:
+                      amount: 4900
+                      currency: USD
+                  - id: ptr_01JX8100000000000000000102
+                    min_qty: 5
+                    unit_price:
+                      amount: 3900
+                      currency: USD
+                  - id: ptr_01JX8100000000000000000103
+                    min_qty: 15
+                    unit_price:
+                      amount: 2900
+                      currency: USD
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /crates/{crateId}:
+    get:
+      tags: [Crates]
+      summary: Get full crate details and seats
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: crateId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: crt_01JX8300000000000000000001
+      responses:
+        '200':
+          description: Crate detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrateDetail'
+              example:
+                id: crt_01JX8300000000000000000001
+                code: 7K4M9P
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                price_version_id: pvr_01JX8100000000000000000010
+                host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                min_seats: 5
+                max_seats: 15
+                authorized_seats: 6
+                current_unit_price:
+                  amount: 3900
+                  currency: USD
+                promised_max_unit_price:
+                  amount: 3900
+                  currency: USD
+                state: OPEN
+                version: 7
+                expires_at: '2026-12-31T08:50:00Z'
+                created_at: '2026-12-30T08:50:00Z'
+                tiers:
+                  - id: ptr_01JX8100000000000000000102
+                    min_qty: 5
+                    unit_price:
+                      amount: 3900
+                      currency: USD
+                seats:
+                  - id: set_01JX8400000000000000000001
+                    crate_id: crt_01JX8300000000000000000001
+                    user_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                    payment_id: pay_01JX8500000000000000000001
+                    payment_state: AUTHORIZED
+                    authorized_amount:
+                      amount: 3900
+                      currency: USD
+                    captured_amount: null
+                    joined_at: '2026-12-30T08:52:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /crates/{crateId}/cancel:
+    post:
+      tags: [Crates]
+      summary: Cancel an OPEN crate as its host and void all holds
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: crateId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: crt_01JX8300000000000000000001
+      responses:
+        '200':
+          description: Crate cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrateDetail'
+              example:
+                id: crt_01JX8300000000000000000001
+                code: 7K4M9P
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                price_version_id: pvr_01JX8100000000000000000010
+                host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                min_seats: 5
+                max_seats: 15
+                authorized_seats: 0
+                current_unit_price:
+                  amount: 3900
+                  currency: USD
+                promised_max_unit_price:
+                  amount: 3900
+                  currency: USD
+                state: CANCELLED
+                version: 8
+                expires_at: '2026-12-31T08:50:00Z'
+                created_at: '2026-12-30T08:50:00Z'
+                tiers: []
+                seats: []
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /crates/{crateId}/join:
+    post:
+      tags: [Seats]
+      summary: Join an OPEN crate and authorize a hold at the min_seats price
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: crateId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: crt_01JX8300000000000000000001
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinCrateRequest'
+            example:
+              payment_method_token: pm_tok_visa_4242
+      responses:
+        '201':
+          description: Seat reserved and payment authorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinCrateResponse'
+              example:
+                crate:
+                  id: crt_01JX8300000000000000000001
+                  code: 7K4M9P
+                  product_id: prd_01JX8100000000000000000001
+                  product_name: Forge Profiler Pro
+                  price_version_id: pvr_01JX8100000000000000000010
+                  host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                  min_seats: 5
+                  max_seats: 15
+                  authorized_seats: 6
+                  current_unit_price:
+                    amount: 3900
+                    currency: USD
+                  promised_max_unit_price:
+                    amount: 3900
+                    currency: USD
+                  state: OPEN
+                  version: 7
+                  expires_at: '2026-12-31T08:50:00Z'
+                  created_at: '2026-12-30T08:50:00Z'
+                seat:
+                  id: set_01JX8400000000000000000001
+                  crate_id: crt_01JX8300000000000000000001
+                  user_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                  payment_id: pay_01JX8500000000000000000001
+                  payment_state: AUTHORIZED
+                  authorized_amount:
+                    amount: 3900
+                    currency: USD
+                  captured_amount: null
+                  joined_at: '2026-12-30T08:52:00Z'
+                order_id: ord_01JX8600000000000000000001
+                payment_id: pay_01JX8500000000000000000001
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /crates/{crateId}/seats/me:
+    delete:
+      tags: [Seats]
+      summary: Leave a crate while OPEN and void the payment hold
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: crateId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: crt_01JX8300000000000000000001
+      responses:
+        '200':
+          description: Seat left and hold voided
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CrateSummary'
+              example:
+                id: crt_01JX8300000000000000000001
+                code: 7K4M9P
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                price_version_id: pvr_01JX8100000000000000000010
+                host_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                min_seats: 5
+                max_seats: 15
+                authorized_seats: 5
+                current_unit_price:
+                  amount: 3900
+                  currency: USD
+                promised_max_unit_price:
+                  amount: 3900
+                  currency: USD
+                state: OPEN
+                version: 8
+                expires_at: '2026-12-31T08:50:00Z'
+                created_at: '2026-12-30T08:50:00Z'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /checkout/orders:
+    get:
+      tags: [Checkout]
+      summary: List orders for the authenticated user with cursor pagination
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of orders
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderPage'
+              example:
+                items:
+                  - id: ord_01JX8600000000000000000001
+                    crate_id: crt_01JX8300000000000000000001
+                    seat_id: set_01JX8400000000000000000001
+                    user_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                    product_name: Forge Profiler Pro
+                    authorized_amount:
+                      amount: 3900
+                      currency: USD
+                    final_amount:
+                      amount: 2900
+                      currency: USD
+                    payment_state: CAPTURED
+                    created_at: '2026-12-30T08:52:00Z'
+                page:
+                  next_cursor: null
+                  has_more: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /checkout/orders/{orderId}:
+    get:
+      tags: [Checkout]
+      summary: Get a specific order for the authenticated user
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: ord_01JX8600000000000000000001
+      responses:
+        '200':
+          description: Order detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderSummary'
+              example:
+                id: ord_01JX8600000000000000000001
+                crate_id: crt_01JX8300000000000000000001
+                seat_id: set_01JX8400000000000000000001
+                user_id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                product_name: Forge Profiler Pro
+                authorized_amount:
+                  amount: 3900
+                  currency: USD
+                final_amount:
+                  amount: 2900
+                  currency: USD
+                payment_state: CAPTURED
+                created_at: '2026-12-30T08:52:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /checkout/webhooks/psp:
+    post:
+      tags: [Checkout]
+      summary: Receive signed, deduplicated PSP webhook events
+      parameters:
+        - name: X-PSP-Signature
+          in: header
+          required: true
+          schema:
+            type: string
+          example: t=1735529400,v1=9f8e7d6c5b4a3210
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PspWebhookEvent'
+            example:
+              event_id: whk_01JX8700000000000000000001
+              event_type: payment.captured
+              payment_id: pay_01JX8500000000000000000001
+              payment_state: CAPTURED
+              amount:
+                amount: 2900
+                currency: USD
+              occurred_at: '2026-12-30T09:00:00Z'
+      responses:
+        '200':
+          description: Webhook accepted or already deduplicated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookAck'
+              example:
+                received: true
+                deduplicated: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /licenses:
+    get:
+      tags: [Licenses]
+      summary: List issued license keys for the authenticated user
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of issued license keys
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseKeyPage'
+              example:
+                items:
+                  - id: key_01JX8800000000000000000001
+                    order_id: ord_01JX8600000000000000000001
+                    product_id: prd_01JX8100000000000000000001
+                    product_name: Forge Profiler Pro
+                    key_value: FORGE-9X2K-7M4P-1Q8R
+                    issued_at: '2026-12-30T09:01:00Z'
+                page:
+                  next_cursor: null
+                  has_more: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /licenses/{licenseId}:
+    get:
+      tags: [Licenses]
+      summary: Get an issued license key by ID
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: licenseId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: key_01JX8800000000000000000001
+      responses:
+        '200':
+          description: Issued license key
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LicenseKeySummary'
+              example:
+                id: key_01JX8800000000000000000001
+                order_id: ord_01JX8600000000000000000001
+                product_id: prd_01JX8100000000000000000001
+                product_name: Forge Profiler Pro
+                key_value: FORGE-9X2K-7M4P-1Q8R
+                issued_at: '2026-12-30T09:01:00Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /events/crates/{crateId}:
+    get:
+      tags: [Events]
+      summary: Subscribe to real-time crate updates via SSE over fetch
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: crateId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: crt_01JX8300000000000000000001
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: Last received crate version for reconnect gap detection
+          schema:
+            type: string
+          example: '7'
+      responses:
+        '200':
+          description: Server-Sent Events stream carrying crate versioned payloads
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/CrateEventPayload'
+              example: |
+                id: 8
+                event: crate.updated
+                data: {"crate_id":"crt_01JX8300000000000000000001","version":8,"state":"LOCKED","authorized_seats":15,"current_unit_price":{"amount":2900,"currency":"USD"},"event_type":"crate.updated"}
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /demo/sessions:
+    post:
+      tags: [Demo]
+      summary: Create a scoped demo session (demo_id) with seeded data
+      responses:
+        '201':
+          description: Scoped demo session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemoSessionResponse'
+              example:
+                demo_id: dem_01JX8900000000000000000001
+                seeded_crate_code: 7K4M9P
+                expires_at: '2026-12-30T12:50:00Z'
+
+  /demo/sessions/{demoId}/reset:
+    post:
+      tags: [Demo]
+      summary: Reset rows scoped to a demo session
+      parameters:
+        - name: demoId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: dem_01JX8900000000000000000001
+      responses:
+        '200':
+          description: Demo session reset
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DemoSessionResponse'
+              example:
+                demo_id: dem_01JX8900000000000000000001
+                seeded_crate_code: 7K4M9P
+                expires_at: '2026-12-30T12:50:00Z'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -1192,6 +1872,370 @@ components:
             $ref: '#/components/schemas/InventoryLedgerEntry'
         page:
           $ref: '#/components/schemas/PageInfo'
+
+    CrateState:
+      type: string
+      enum:
+        - OPEN
+        - LOCKED
+        - EXPIRED
+        - CANCELLED
+        - CAPTURING
+        - COMPLETED
+        - UNWINDING
+        - FAILED
+
+    PaymentState:
+      type: string
+      enum:
+        - AUTHORIZING
+        - AUTHORIZED
+        - CAPTURING
+        - CAPTURED
+        - VOIDING
+        - VOIDED
+        - REFUNDING
+        - REFUNDED
+        - FAILED
+        - UNKNOWN
+
+    CreateCrateRequest:
+      type: object
+      required: [product_id, min_seats, max_seats, duration_hours]
+      properties:
+        product_id:
+          type: string
+        min_seats:
+          type: integer
+          minimum: 1
+          maximum: 25
+        max_seats:
+          type: integer
+          minimum: 1
+          maximum: 25
+        duration_hours:
+          type: integer
+          minimum: 1
+          maximum: 48
+
+    CrateSummary:
+      type: object
+      required:
+        - id
+        - code
+        - product_id
+        - product_name
+        - price_version_id
+        - host_id
+        - min_seats
+        - max_seats
+        - authorized_seats
+        - current_unit_price
+        - promised_max_unit_price
+        - state
+        - version
+        - expires_at
+        - created_at
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+          pattern: '^[0-9A-HJKMNP-TV-Z]{6}$'
+        product_id:
+          type: string
+        product_name:
+          type: string
+        price_version_id:
+          type: string
+        host_id:
+          type: string
+        min_seats:
+          type: integer
+          minimum: 1
+          maximum: 25
+        max_seats:
+          type: integer
+          minimum: 1
+          maximum: 25
+        authorized_seats:
+          type: integer
+          minimum: 0
+          maximum: 25
+        current_unit_price:
+          $ref: '#/components/schemas/Money'
+        promised_max_unit_price:
+          $ref: '#/components/schemas/Money'
+        state:
+          $ref: '#/components/schemas/CrateState'
+        version:
+          type: integer
+          minimum: 1
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    CratePreview:
+      type: object
+      required:
+        - id
+        - code
+        - product_id
+        - product_name
+        - vendor_name
+        - min_seats
+        - max_seats
+        - authorized_seats
+        - current_unit_price
+        - promised_max_unit_price
+        - state
+        - version
+        - expires_at
+        - tiers
+      properties:
+        id:
+          type: string
+        code:
+          type: string
+          pattern: '^[0-9A-HJKMNP-TV-Z]{6}$'
+        product_id:
+          type: string
+        product_name:
+          type: string
+        vendor_name:
+          type: string
+        min_seats:
+          type: integer
+        max_seats:
+          type: integer
+        authorized_seats:
+          type: integer
+        current_unit_price:
+          $ref: '#/components/schemas/Money'
+        promised_max_unit_price:
+          $ref: '#/components/schemas/Money'
+        state:
+          $ref: '#/components/schemas/CrateState'
+        version:
+          type: integer
+        expires_at:
+          type: string
+          format: date-time
+        tiers:
+          type: array
+          items:
+            $ref: '#/components/schemas/PriceTier'
+
+    SeatSummary:
+      type: object
+      required:
+        - id
+        - crate_id
+        - user_id
+        - payment_id
+        - payment_state
+        - authorized_amount
+        - captured_amount
+        - joined_at
+      properties:
+        id:
+          type: string
+        crate_id:
+          type: string
+        user_id:
+          type: string
+        payment_id:
+          type: string
+        payment_state:
+          $ref: '#/components/schemas/PaymentState'
+        authorized_amount:
+          $ref: '#/components/schemas/Money'
+        captured_amount:
+          $ref: '#/components/schemas/Money'
+          nullable: true
+        joined_at:
+          type: string
+          format: date-time
+
+    CrateDetail:
+      allOf:
+        - $ref: '#/components/schemas/CrateSummary'
+        - type: object
+          required: [tiers, seats]
+          properties:
+            tiers:
+              type: array
+              items:
+                $ref: '#/components/schemas/PriceTier'
+            seats:
+              type: array
+              items:
+                $ref: '#/components/schemas/SeatSummary'
+
+    CratePage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CrateSummary'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+
+    JoinCrateRequest:
+      type: object
+      required: [payment_method_token]
+      properties:
+        payment_method_token:
+          type: string
+          minLength: 1
+
+    JoinCrateResponse:
+      type: object
+      required: [crate, seat, order_id, payment_id]
+      properties:
+        crate:
+          $ref: '#/components/schemas/CrateSummary'
+        seat:
+          $ref: '#/components/schemas/SeatSummary'
+        order_id:
+          type: string
+        payment_id:
+          type: string
+
+    OrderSummary:
+      type: object
+      required:
+        - id
+        - crate_id
+        - seat_id
+        - user_id
+        - product_name
+        - authorized_amount
+        - final_amount
+        - payment_state
+        - created_at
+      properties:
+        id:
+          type: string
+        crate_id:
+          type: string
+        seat_id:
+          type: string
+        user_id:
+          type: string
+        product_name:
+          type: string
+        authorized_amount:
+          $ref: '#/components/schemas/Money'
+        final_amount:
+          $ref: '#/components/schemas/Money'
+          nullable: true
+        payment_state:
+          $ref: '#/components/schemas/PaymentState'
+        created_at:
+          type: string
+          format: date-time
+
+    OrderPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderSummary'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+
+    PspWebhookEvent:
+      type: object
+      required: [event_id, event_type, payment_id, payment_state, amount, occurred_at]
+      properties:
+        event_id:
+          type: string
+        event_type:
+          type: string
+        payment_id:
+          type: string
+        payment_state:
+          $ref: '#/components/schemas/PaymentState'
+        amount:
+          $ref: '#/components/schemas/Money'
+        occurred_at:
+          type: string
+          format: date-time
+
+    WebhookAck:
+      type: object
+      required: [received, deduplicated]
+      properties:
+        received:
+          type: boolean
+        deduplicated:
+          type: boolean
+
+    LicenseKeySummary:
+      type: object
+      required: [id, order_id, product_id, product_name, key_value, issued_at]
+      properties:
+        id:
+          type: string
+        order_id:
+          type: string
+        product_id:
+          type: string
+        product_name:
+          type: string
+        key_value:
+          type: string
+        issued_at:
+          type: string
+          format: date-time
+
+    LicenseKeyPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/LicenseKeySummary'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+
+    CrateEventPayload:
+      type: object
+      required: [crate_id, version, state, authorized_seats, current_unit_price, event_type]
+      properties:
+        crate_id:
+          type: string
+        version:
+          type: integer
+        state:
+          $ref: '#/components/schemas/CrateState'
+        authorized_seats:
+          type: integer
+        current_unit_price:
+          $ref: '#/components/schemas/Money'
+        event_type:
+          type: string
+
+    DemoSessionResponse:
+      type: object
+      required: [demo_id, seeded_crate_code, expires_at]
+      properties:
+        demo_id:
+          type: string
+        seeded_crate_code:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
 
   responses:
     BadRequest:
