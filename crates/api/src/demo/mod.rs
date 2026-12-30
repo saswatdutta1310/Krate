@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, PgPool, Row};
 use uuid::Uuid;
 
 use crate::audit::record_audit_event_scoped;
@@ -401,4 +401,116 @@ pub async fn switch_demo_persona(
         display_name,
         access_token,
     }))
+}
+
+pub async fn cleanup_expired_demo_sessions(pool: &PgPool) -> Result<u64, ApiError> {
+    let expired_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM demo_sessions WHERE expires_at <= clock_timestamp() LIMIT 50",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to query expired demo sessions"))?;
+
+    if expired_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin demo cleanup tx"))?;
+
+    let mut deleted = 0u64;
+    for demo_id in expired_ids {
+        sqlx::query("DELETE FROM payments WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo payments"))?;
+        sqlx::query("DELETE FROM orders WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo orders"))?;
+        sqlx::query("DELETE FROM inventory_ledger WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo ledger"))?;
+        sqlx::query("UPDATE crate_seats SET license_key_id = NULL WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to unlink demo seat keys"))?;
+        sqlx::query("UPDATE license_keys SET reserved_seat_id = NULL WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to unlink demo key seats"))?;
+        sqlx::query("DELETE FROM crate_seats WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo seats"))?;
+        sqlx::query("DELETE FROM license_keys WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo keys"))?;
+        sqlx::query("DELETE FROM crates WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo crates"))?;
+        sqlx::query("UPDATE products SET active_price_version_id = NULL WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to clear demo product pv"))?;
+        sqlx::query(
+            "DELETE FROM price_versions pv
+             USING products p
+             WHERE pv.product_id = p.id AND p.demo_id = $1",
+        )
+        .bind(demo_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to delete demo price versions"))?;
+        sqlx::query("DELETE FROM products WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo products"))?;
+        sqlx::query("DELETE FROM vendors WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo vendors"))?;
+        sqlx::query("DELETE FROM audit_events WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo audit events"))?;
+        sqlx::query("DELETE FROM outbox WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo outbox"))?;
+        sqlx::query("DELETE FROM users WHERE demo_id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo users"))?;
+        let res = sqlx::query("DELETE FROM demo_sessions WHERE id = $1")
+            .bind(demo_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to delete demo session"))?;
+        deleted += res.rows_affected();
+    }
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit demo cleanup tx"))?;
+    Ok(deleted)
 }

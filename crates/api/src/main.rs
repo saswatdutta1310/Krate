@@ -30,6 +30,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await;
             let _ = api::crates::worker::run_deadline_and_capture_tick(&bg_state).await;
+            let _ = api::demo::cleanup_expired_demo_sessions(&bg_state.pool).await;
         }
     });
     let app = api::build_router(state);
