@@ -12,7 +12,11 @@ pub struct CrateConfig {
 }
 
 impl CrateConfig {
-    pub fn try_new(min_seats: u32, max_seats: u32, duration_hours: u32) -> Result<Self, DomainError> {
+    pub fn try_new(
+        min_seats: u32,
+        max_seats: u32,
+        duration_hours: u32,
+    ) -> Result<Self, DomainError> {
         if min_seats == 0 {
             return Err(DomainError::InvalidCrateConfig("min_seats must be >= 1"));
         }

@@ -38,7 +38,8 @@ pub fn decide_partial_capture(
     }
 
     schedule.validate_for_crate(min_seats)?;
-    let locked_seat_count = u32::try_from(seats.len()).map_err(|_| DomainError::ArithmeticOverflow)?;
+    let locked_seat_count =
+        u32::try_from(seats.len()).map_err(|_| DomainError::ArithmeticOverflow)?;
     let final_unit_price = schedule.price_for_seats(locked_seat_count)?;
 
     let mut captured_ids = Vec::new();
