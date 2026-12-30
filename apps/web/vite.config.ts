@@ -10,6 +10,14 @@ export default defineConfig({
       "@": path.resolve(__dirname, "./src"),
     },
   },
+  server: {
+    proxy: {
+      "/api": {
+        target: process.env.API_PROXY_TARGET ?? "http://127.0.0.1:8080",
+        changeOrigin: true,
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     environmentOptions: {
@@ -19,5 +27,6 @@ export default defineConfig({
     },
     globals: true,
     setupFiles: "./src/test/setup.ts",
+    exclude: ["e2e/**", "node_modules/**", "dist/**"],
   },
 });
