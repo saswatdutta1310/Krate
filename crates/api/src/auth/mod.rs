@@ -2,7 +2,7 @@ pub mod password;
 pub mod tokens;
 
 use axum::extract::{FromRequestParts, State};
-use axum::http::header::{HeaderMap, HeaderValue, AUTHORIZATION, SET_COOKIE};
+use axum::http::header::{HeaderMap, HeaderValue, AUTHORIZATION, COOKIE, SET_COOKIE};
 use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -21,6 +21,41 @@ use self::tokens::{
 
 pub const REFRESH_COOKIE_NAME: &str = "refresh_token";
 pub const CSRF_COOKIE_NAME: &str = "csrf_token";
+pub const CSRF_HEADER_NAME: &str = "x-csrf-token";
+
+fn extract_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
+    for cookie_header in headers.get_all(COOKIE) {
+        let Ok(raw) = cookie_header.to_str() else {
+            continue;
+        };
+        for pair in raw.split(';') {
+            let trimmed = pair.trim();
+            if let Some((k, v)) = trimmed.split_once('=') {
+                if k.trim() == name && !v.trim().is_empty() {
+                    return Some(v.trim().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn verify_csrf(headers: &HeaderMap) -> Result<(), ApiError> {
+    let header_token = headers
+        .get(CSRF_HEADER_NAME)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    let cookie_token = extract_cookie(headers, CSRF_COOKIE_NAME);
+
+    match (header_token, cookie_token) {
+        (Some(h), Some(c)) if h == c => Ok(()),
+        _ => Err(ApiError::forbidden(
+            "CSRF_INVALID",
+            "Invalid or missing CSRF token.",
+        )),
+    }
+}
 
 #[derive(Debug, Deserialize)]
 pub struct RegisterRequest {
@@ -372,7 +407,10 @@ pub async fn me(
     .map_err(|_| ApiError::internal("failed to load user profile"))?;
 
     let Some(row) = row else {
-        return Err(ApiError::unauthorized("UNAUTHORIZED", "User no longer exists."));
+        return Err(ApiError::unauthorized(
+            "UNAUTHORIZED",
+            "User no longer exists.",
+        ));
     };
 
     Ok(Json(UserProfile {
@@ -389,4 +427,211 @@ pub async fn me(
             .try_get("is_vendor")
             .map_err(|_| ApiError::internal("invalid user row"))?,
     }))
+}
+
+pub async fn refresh(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    verify_csrf(&headers)?;
+
+    let raw_refresh = extract_cookie(&headers, REFRESH_COOKIE_NAME).ok_or_else(|| {
+        ApiError::unauthorized("UNAUTHORIZED", "Refresh token cookie is missing.")
+    })?;
+    let token_hash = hash_refresh_token(&raw_refresh);
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin transaction"))?;
+
+    let token_row = sqlx::query(
+        "SELECT id, user_id, family_id,
+                (revoked_at IS NOT NULL OR replaced_by IS NOT NULL) AS is_used_or_revoked,
+                (expires_at <= clock_timestamp()) AS is_expired
+         FROM refresh_tokens
+         WHERE token_hash = $1
+         FOR UPDATE",
+    )
+    .bind(&token_hash)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to query refresh token"))?;
+
+    let Some(token_row) = token_row else {
+        return Err(ApiError::unauthorized(
+            "UNAUTHORIZED",
+            "Refresh token is invalid.",
+        ));
+    };
+
+    let token_id: Uuid = token_row
+        .try_get("id")
+        .map_err(|_| ApiError::internal("invalid refresh token row"))?;
+    let user_id: Uuid = token_row
+        .try_get("user_id")
+        .map_err(|_| ApiError::internal("invalid refresh token row"))?;
+    let family_id: Uuid = token_row
+        .try_get("family_id")
+        .map_err(|_| ApiError::internal("invalid refresh token row"))?;
+    let is_used_or_revoked: bool = token_row
+        .try_get("is_used_or_revoked")
+        .map_err(|_| ApiError::internal("invalid refresh token row"))?;
+    let is_expired: bool = token_row
+        .try_get("is_expired")
+        .map_err(|_| ApiError::internal("invalid refresh token row"))?;
+
+    if is_used_or_revoked {
+        sqlx::query(
+            "UPDATE refresh_tokens
+             SET revoked_at = clock_timestamp()
+             WHERE family_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(family_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to revoke token family"))?;
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("failed to commit family revocation"))?;
+
+        return Err(ApiError::unauthorized(
+            "REFRESH_TOKEN_REUSED",
+            "Refresh token reuse detected; session family revoked.",
+        ));
+    }
+
+    if is_expired {
+        return Err(ApiError::unauthorized(
+            "REFRESH_TOKEN_EXPIRED",
+            "Refresh token has expired.",
+        ));
+    }
+
+    let user_row = sqlx::query(
+        "SELECT u.email, u.display_name,
+                EXISTS(SELECT 1 FROM vendors v WHERE v.owner_user_id = u.id AND v.demo_id IS NULL) AS is_vendor
+         FROM users u
+         WHERE u.id = $1",
+    )
+    .bind(user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to query user"))?;
+
+    let Some(user_row) = user_row else {
+        return Err(ApiError::unauthorized("UNAUTHORIZED", "User not found."));
+    };
+
+    let email: String = user_row
+        .try_get("email")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+    let display_name: String = user_row
+        .try_get("display_name")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+    let is_vendor: bool = user_row
+        .try_get("is_vendor")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+
+    let new_refresh_id = Uuid::new_v4();
+    let new_raw_refresh = generate_opaque_token();
+    let new_refresh_hash = hash_refresh_token(&new_raw_refresh);
+    let new_csrf = generate_opaque_token();
+
+    sqlx::query(
+        "INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp() + ($5 * INTERVAL '1 second'))",
+    )
+    .bind(new_refresh_id)
+    .bind(user_id)
+    .bind(family_id)
+    .bind(&new_refresh_hash)
+    .bind(state.config.refresh_token_ttl_seconds)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to insert rotated refresh token"))?;
+
+    sqlx::query(
+        "UPDATE refresh_tokens
+         SET revoked_at = clock_timestamp(), replaced_by = $2
+         WHERE id = $1",
+    )
+    .bind(token_id)
+    .bind(new_refresh_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to mark old refresh token replaced"))?;
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit refresh rotation"))?;
+
+    let access_token = issue_access_token(
+        user_id,
+        &email,
+        &state.config.jwt_secret,
+        state.config.access_token_ttl_seconds,
+    )?;
+
+    build_auth_response(
+        StatusCode::OK,
+        &new_raw_refresh,
+        state.config.refresh_token_ttl_seconds,
+        &new_csrf.clone(),
+        AuthTokenResponse {
+            access_token,
+            token_type: "Bearer",
+            expires_in_seconds: state.config.access_token_ttl_seconds,
+            csrf_token: new_csrf,
+            user: UserProfile {
+                id: user_id,
+                email,
+                display_name,
+                is_vendor,
+            },
+        },
+    )
+}
+
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    verify_csrf(&headers)?;
+
+    let raw_refresh = extract_cookie(&headers, REFRESH_COOKIE_NAME).ok_or_else(|| {
+        ApiError::unauthorized("UNAUTHORIZED", "Refresh token cookie is missing.")
+    })?;
+    let token_hash = hash_refresh_token(&raw_refresh);
+
+    sqlx::query(
+        "UPDATE refresh_tokens
+         SET revoked_at = clock_timestamp()
+         WHERE family_id = (SELECT family_id FROM refresh_tokens WHERE token_hash = $1)
+           AND revoked_at IS NULL",
+    )
+    .bind(&token_hash)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to revoke refresh token family"))?;
+
+    let mut resp_headers = HeaderMap::new();
+    let clear_refresh = format!(
+        "{REFRESH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/api/v1/auth; Max-Age=0"
+    );
+    let clear_csrf = format!("{CSRF_COOKIE_NAME}=; SameSite=Lax; Path=/api/v1/auth; Max-Age=0");
+    resp_headers.append(
+        SET_COOKIE,
+        HeaderValue::from_str(&clear_refresh)
+            .map_err(|_| ApiError::internal("invalid clear refresh cookie"))?,
+    );
+    resp_headers.append(
+        SET_COOKIE,
+        HeaderValue::from_str(&clear_csrf)
+            .map_err(|_| ApiError::internal("invalid clear csrf cookie"))?,
+    );
+
+    Ok((StatusCode::NO_CONTENT, resp_headers).into_response())
 }
