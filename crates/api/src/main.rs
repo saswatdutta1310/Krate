@@ -1,22 +1,27 @@
+use api::config::Config;
+use api::state::AppState;
 use domain::Money;
 use psp::authorize_request_amount;
+use sqlx::postgres::PgPoolOptions;
 
-fn startup_banner() -> String {
-    let sample = Money::try_new(0, "USD").unwrap_or_else(|_| unreachable!());
-    let minor = authorize_request_amount(&sample);
-    format!("stackcrate-api ready (minor={minor})")
-}
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::from_env()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&config.database_url)
+        .await?;
 
-fn main() {
-    println!("{}", startup_banner());
-}
+    sqlx::migrate!("../../migrations").run(&pool).await?;
 
-#[cfg(test)]
-mod tests {
-    use super::startup_banner;
+    let sample = Money::try_new(0, "USD")?;
+    let _ = authorize_request_amount(&sample);
 
-    #[test]
-    fn startup_banner_formats() {
-        assert_eq!(startup_banner(), "stackcrate-api ready (minor=0)");
-    }
+    let addr = config.api_addr;
+    let state = AppState::new(pool, config);
+    let app = api::build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+    Ok(())
 }
