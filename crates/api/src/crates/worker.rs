@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::crates::{build_price_schedule, load_crate_tiers};
 use crate::error::ApiError;
-use crate::inventory::reservation::release_reserved_key;
+use crate::inventory::reservation::{issue_reserved_key, release_reserved_key};
 use crate::state::AppState;
 
 pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiError> {
@@ -646,6 +646,21 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                     .await?;
                 }
 
+                for issued_str in &issued_seat_ids {
+                    let issued_seat_id = Uuid::parse_str(issued_str)
+                        .map_err(|_| ApiError::internal("invalid issued seat id"))?;
+                    let order_id: Uuid =
+                        sqlx::query_scalar("SELECT id FROM orders WHERE seat_id = $1")
+                            .bind(issued_seat_id)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(|_| {
+                                ApiError::internal("failed to load order for issued key")
+                            })?;
+                    issue_reserved_key(&mut tx, issued_seat_id, &format!("order:{order_id}"))
+                        .await?;
+                }
+
                 sqlx::query(
                     "UPDATE crates SET state = 'COMPLETED', version = version + 1 WHERE id = $1",
                 )
@@ -875,4 +890,12 @@ pub async fn unwind_failed_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErro
     }
 
     Ok(failed_crate_ids)
+}
+
+pub async fn run_deadline_and_capture_tick(state: &AppState) -> Result<(), ApiError> {
+    lock_filled_and_due_crates(&state.pool).await?;
+    expire_unfilled_crates(state).await?;
+    capture_locked_crates(state).await?;
+    unwind_failed_crates(state).await?;
+    Ok(())
 }
