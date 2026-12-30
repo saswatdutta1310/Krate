@@ -120,6 +120,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/demo/sessions/{demoId}/personas/switch",
             post(demo::switch_demo_persona),
         )
+        .route(
+            "/api/v1/demo/sessions/{demoId}/scenarios/{scenario}",
+            post(demo::scenarios::run_demo_scenario),
+        )
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(
             "/api/v1/checkout/orders/{orderId}",

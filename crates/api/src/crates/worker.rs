@@ -20,8 +20,7 @@ pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiE
     let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT c.id
          FROM crates c
-         WHERE c.demo_id IS NULL
-           AND c.state = 'OPEN'
+         WHERE c.state = 'OPEN'
            AND (
                (
                    SELECT COUNT(*)::bigint
@@ -54,7 +53,7 @@ pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiE
                     expires_at <= clock_timestamp() AS is_due,
                     expires_at + ($2 * INTERVAL '1 second') <= clock_timestamp() AS past_grace
              FROM crates
-             WHERE id = $1 AND demo_id IS NULL AND state = 'OPEN'
+             WHERE id = $1 AND state = 'OPEN'
              FOR UPDATE SKIP LOCKED",
         )
         .bind(crate_id)
@@ -162,8 +161,7 @@ pub async fn expire_unfilled_crates(state: &AppState) -> Result<Vec<Uuid>, ApiEr
     let candidate_ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id
          FROM crates
-         WHERE demo_id IS NULL
-           AND state = 'OPEN'
+         WHERE state = 'OPEN'
            AND expires_at <= clock_timestamp()
          ORDER BY expires_at ASC, id ASC
          LIMIT 50",
@@ -187,7 +185,7 @@ pub async fn expire_unfilled_crates(state: &AppState) -> Result<Vec<Uuid>, ApiEr
                     expires_at <= clock_timestamp() AS is_due,
                     expires_at + ($2 * INTERVAL '1 second') <= clock_timestamp() AS past_grace
              FROM crates
-             WHERE id = $1 AND demo_id IS NULL AND state = 'OPEN'
+             WHERE id = $1 AND state = 'OPEN'
              FOR UPDATE SKIP LOCKED",
         )
         .bind(crate_id)
