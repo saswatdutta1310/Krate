@@ -23,6 +23,16 @@ struct IdempotencyEntry {
     result: Result<ProviderPayment, PspError>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FaultConfig {
+    pub decline_next_authorize: bool,
+    pub decline_next_capture: bool,
+    pub delay_ms: Option<u64>,
+    pub timeout_after_success: bool,
+    pub duplicate_webhooks: bool,
+    pub out_of_order_webhooks: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SignedWebhook {
     pub signature_header: String,
@@ -36,6 +46,7 @@ struct MockPspState {
     idempotency: HashMap<String, IdempotencyEntry>,
     webhook_secret: String,
     webhooks: Vec<SignedWebhook>,
+    faults: FaultConfig,
 }
 
 impl Default for MockPspState {
@@ -45,6 +56,7 @@ impl Default for MockPspState {
             idempotency: HashMap::new(),
             webhook_secret: "whsec_mock_dev".to_string(),
             webhooks: Vec::new(),
+            faults: FaultConfig::default(),
         }
     }
 }
@@ -65,9 +77,24 @@ impl MockPsp {
         psp
     }
 
+    pub fn set_faults(&self, faults: FaultConfig) {
+        self.lock_state().faults = faults;
+    }
+
     pub fn drain_webhooks(&self) -> Vec<SignedWebhook> {
         let mut guard = self.lock_state();
-        std::mem::take(&mut guard.webhooks)
+        let mut events = std::mem::take(&mut guard.webhooks);
+        if guard.faults.out_of_order_webhooks {
+            events.reverse();
+        }
+        events
+    }
+
+    async fn maybe_delay(&self) {
+        let delay = self.lock_state().faults.delay_ms;
+        if let Some(ms) = delay {
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+        }
     }
 
     fn emit_webhook(
@@ -92,11 +119,15 @@ impl MockPsp {
         };
         if let Ok(body) = serde_json::to_vec(&payload) {
             if let Ok(signature_header) = sign_webhook_payload(&guard.webhook_secret, ts, &body) {
-                guard.webhooks.push(SignedWebhook {
+                let signed = SignedWebhook {
                     signature_header,
                     body,
                     payload,
-                });
+                };
+                guard.webhooks.push(signed.clone());
+                if guard.faults.duplicate_webhooks {
+                    guard.webhooks.push(signed);
+                }
             }
         }
     }
@@ -147,6 +178,7 @@ impl MockPsp {
 #[async_trait]
 impl PaymentProvider for MockPsp {
     async fn authorize(&self, req: AuthorizeRequest) -> Result<ProviderPayment, PspError> {
+        self.maybe_delay().await;
         let fingerprint = format!(
             "{}:{}:{}",
             req.payment_method_token, req.amount.amount, req.amount.currency
@@ -159,7 +191,10 @@ impl PaymentProvider for MockPsp {
             return cached;
         }
 
-        let res = if req.payment_method_token.starts_with("pm_decline") {
+        let force_decline = std::mem::take(&mut guard.faults.decline_next_authorize);
+        let timeout_after = std::mem::take(&mut guard.faults.timeout_after_success);
+
+        let res = if force_decline || req.payment_method_token.starts_with("pm_decline") {
             Err(PspError::Declined("card declined".into()))
         } else {
             let psp_payment_id = format!("pay_mock_{}", Uuid::new_v4().simple());
@@ -195,10 +230,14 @@ impl PaymentProvider for MockPsp {
             fingerprint,
             res.clone(),
         );
+        if timeout_after && res.is_ok() {
+            return Err(PspError::Timeout);
+        }
         res
     }
 
     async fn capture(&self, req: CaptureRequest) -> Result<ProviderPayment, PspError> {
+        self.maybe_delay().await;
         let fingerprint = format!(
             "{}:{}:{}",
             req.psp_payment_id, req.amount.amount, req.amount.currency
@@ -211,37 +250,44 @@ impl PaymentProvider for MockPsp {
             return cached;
         }
 
+        let force_decline = std::mem::take(&mut guard.faults.decline_next_capture);
+        let timeout_after = std::mem::take(&mut guard.faults.timeout_after_success);
+
         let now = Instant::now();
-        let res = match guard.payments.get_mut(&req.psp_payment_id) {
-            None => Err(PspError::NotFound(req.psp_payment_id.clone())),
-            Some(stored) => {
-                if stored.payment.status != ProviderPaymentStatus::Authorized {
-                    Err(PspError::InvalidState(format!(
-                        "cannot capture payment in status {:?}",
-                        stored.payment.status
-                    )))
-                } else if now >= stored.hold_expires_at {
-                    stored.payment.status = ProviderPaymentStatus::Expired;
-                    Err(PspError::Declined("authorization hold expired".into()))
-                } else if req.amount.currency != stored.payment.authorized_amount.currency
-                    || req.amount.amount <= 0
-                    || req.amount.amount > stored.payment.authorized_amount.amount
-                {
-                    Err(PspError::InvalidState(
-                        "capture amount exceeds authorized amount or currency mismatch".into(),
-                    ))
-                } else {
-                    stored.payment.status = ProviderPaymentStatus::Captured;
-                    stored.payment.captured_amount = Some(req.amount.clone());
-                    let captured_payment = stored.payment.clone();
-                    Self::emit_webhook(
-                        &mut guard,
-                        "payment.captured",
-                        &captured_payment,
-                        req.amount.amount,
-                        req.amount.currency.as_str(),
-                    );
-                    Ok(captured_payment)
+        let res = if force_decline {
+            Err(PspError::Declined("capture declined by fault injection".into()))
+        } else {
+            match guard.payments.get_mut(&req.psp_payment_id) {
+                None => Err(PspError::NotFound(req.psp_payment_id.clone())),
+                Some(stored) => {
+                    if stored.payment.status != ProviderPaymentStatus::Authorized {
+                        Err(PspError::InvalidState(format!(
+                            "cannot capture payment in status {:?}",
+                            stored.payment.status
+                        )))
+                    } else if now >= stored.hold_expires_at {
+                        stored.payment.status = ProviderPaymentStatus::Expired;
+                        Err(PspError::Declined("authorization hold expired".into()))
+                    } else if req.amount.currency != stored.payment.authorized_amount.currency
+                        || req.amount.amount <= 0
+                        || req.amount.amount > stored.payment.authorized_amount.amount
+                    {
+                        Err(PspError::InvalidState(
+                            "capture amount exceeds authorized amount or currency mismatch".into(),
+                        ))
+                    } else {
+                        stored.payment.status = ProviderPaymentStatus::Captured;
+                        stored.payment.captured_amount = Some(req.amount.clone());
+                        let captured_payment = stored.payment.clone();
+                        Self::emit_webhook(
+                            &mut guard,
+                            "payment.captured",
+                            &captured_payment,
+                            req.amount.amount,
+                            req.amount.currency.as_str(),
+                        );
+                        Ok(captured_payment)
+                    }
                 }
             }
         };
@@ -253,6 +299,9 @@ impl PaymentProvider for MockPsp {
             fingerprint,
             res.clone(),
         );
+        if timeout_after && res.is_ok() {
+            return Err(PspError::Timeout);
+        }
         res
     }
 
