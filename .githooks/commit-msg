@@ -1,0 +1,11 @@
+#!/bin/sh
+subject=$(head -n 1 "$1")
+pattern='^(feat|fix|refactor|test|docs|chore|ci|perf|build)(\([a-z0-9-]+\))?: [a-z].*[^.]$'
+if ! echo "$subject" | grep -Eq "$pattern" || [ ${#subject} -gt 72 ]; then
+  echo "Invalid commit subject: $subject" >&2
+  exit 1
+fi
+if grep -Eiq '^(co-authored-by|generated-by|assisted-by):' "$1"; then
+  echo "Attribution trailers are not used in this repository" >&2
+  exit 1
+fi
