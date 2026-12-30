@@ -6,14 +6,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sha2::{Digest, Sha256};
 use sqlx::Row;
 use uuid::Uuid;
 
 use crate::auth::guards::VendorAccount;
 use crate::catalog::PageInfoDto;
 use crate::error::ApiError;
+use crate::idempotency::{
+    begin_idempotent, complete_idempotent, hash_request_body, require_idempotency_key,
+    IdempotencyOutcome,
+};
 use crate::state::AppState;
 
 use self::crypto::encrypt_license_key;
@@ -60,21 +62,6 @@ pub struct InventoryLedgerPageDto {
     pub page: PageInfoDto,
 }
 
-fn require_idempotency_key(headers: &HeaderMap) -> Result<String, ApiError> {
-    headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 128)
-        .map(str::to_string)
-        .ok_or_else(|| {
-            ApiError::bad_request(
-                "MISSING_IDEMPOTENCY_KEY",
-                "Missing required Idempotency-Key header.",
-            )
-        })
-}
-
 pub async fn upload_keys(
     State(state): State<AppState>,
     vendor: VendorAccount,
@@ -95,7 +82,7 @@ pub async fn upload_keys(
         ));
     }
 
-    let request_hash = Sha256::digest(&body).to_vec();
+    let request_hash = hash_request_body(&body);
 
     let mut tx = state
         .pool
@@ -103,59 +90,11 @@ pub async fn upload_keys(
         .await
         .map_err(|_| ApiError::internal("failed to begin transaction"))?;
 
-    let existing_idem = sqlx::query(
-        "SELECT request_hash, state, response_status, response_body
-         FROM idempotency_keys
-         WHERE user_id = $1 AND idempotency_key = $2
-         FOR UPDATE",
-    )
-    .bind(vendor.user.id)
-    .bind(&idem_key)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| ApiError::internal("failed to query idempotency key"))?;
-
-    if let Some(row) = existing_idem {
-        let stored_hash: Vec<u8> = row
-            .try_get("request_hash")
-            .map_err(|_| ApiError::internal("invalid idempotency row"))?;
-        if stored_hash != request_hash {
-            return Err(ApiError::unprocessable(
-                "IDEMPOTENCY_MISMATCH",
-                "Idempotency-Key was already used with a different request payload.",
-                vec![],
-            ));
-        }
-        let idem_state: String = row
-            .try_get("state")
-            .map_err(|_| ApiError::internal("invalid idempotency row"))?;
-        if idem_state == "IN_PROGRESS" {
-            return Err(ApiError::conflict(
-                "IDEMPOTENCY_IN_FLIGHT",
-                "A request with this Idempotency-Key is still running.",
-            ));
-        }
-        let status_code: i32 = row
-            .try_get("response_status")
-            .map_err(|_| ApiError::internal("invalid idempotency row"))?;
-        let resp_body: Value = row
-            .try_get("response_body")
-            .map_err(|_| ApiError::internal("invalid idempotency row"))?;
-        let status = StatusCode::from_u16(u16::try_from(status_code).unwrap_or(201))
-            .unwrap_or(StatusCode::CREATED);
-        return Ok((status, Json(resp_body)).into_response());
+    if let IdempotencyOutcome::Replay { status, body } =
+        begin_idempotent(&mut tx, vendor.user.id, &idem_key, &request_hash).await?
+    {
+        return Ok((status, Json(body)).into_response());
     }
-
-    sqlx::query(
-        "INSERT INTO idempotency_keys (user_id, idempotency_key, request_hash, state, expires_at)
-         VALUES ($1, $2, $3, 'IN_PROGRESS', clock_timestamp() + INTERVAL '24 hours')",
-    )
-    .bind(vendor.user.id)
-    .bind(&idem_key)
-    .bind(&request_hash)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::internal("failed to reserve idempotency key"))?;
 
     let product_row =
         sqlx::query("SELECT vendor_id FROM products WHERE id = $1 AND demo_id IS NULL FOR UPDATE")
@@ -228,20 +167,14 @@ pub async fn upload_keys(
         added_count,
         available_keys,
     };
-    let payload_json =
-        serde_json::to_value(&payload).map_err(|_| ApiError::internal("json encode error"))?;
-
-    sqlx::query(
-        "UPDATE idempotency_keys
-         SET state = 'COMPLETED', response_status = 201, response_body = $3
-         WHERE user_id = $1 AND idempotency_key = $2",
+    complete_idempotent(
+        &mut tx,
+        vendor.user.id,
+        &idem_key,
+        StatusCode::CREATED,
+        &payload,
     )
-    .bind(vendor.user.id)
-    .bind(&idem_key)
-    .bind(&payload_json)
-    .execute(&mut *tx)
-    .await
-    .map_err(|_| ApiError::internal("failed to complete idempotency key"))?;
+    .await?;
 
     tx.commit()
         .await

@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod error;
+pub mod idempotency;
 pub mod inventory;
 pub mod middleware;
 pub mod rate_limit;
