@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::crate_sm::CrateState;
+use crate::payment_sm::PaymentState;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {
@@ -32,6 +33,10 @@ pub enum DomainError {
     InvalidCrateConfig(&'static str),
     InvalidCrateTransition {
         from: CrateState,
+        event: &'static str,
+    },
+    InvalidPaymentTransition {
+        from: PaymentState,
         event: &'static str,
     },
 }
@@ -77,6 +82,9 @@ impl fmt::Display for DomainError {
             Self::InvalidCrateConfig(msg) => write!(f, "invalid crate config: {msg}"),
             Self::InvalidCrateTransition { from, event } => {
                 write!(f, "invalid crate transition from {from:?} on {event}")
+            }
+            Self::InvalidPaymentTransition { from, event } => {
+                write!(f, "invalid payment transition from {from:?} on {event}")
             }
         }
     }
