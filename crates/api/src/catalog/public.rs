@@ -18,14 +18,6 @@ pub struct CatalogListQuery {
     pub vendor_id: Option<Uuid>,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct SearchQuery {
-    pub q: Option<String>,
-    pub category: Option<String>,
-    pub cursor: Option<String>,
-    pub limit: Option<i64>,
-}
-
 async fn build_product_page(
     pool: &PgPool,
     rows: Vec<sqlx::postgres::PgRow>,
@@ -136,50 +128,4 @@ pub async fn get_public_product(
         ));
     }
     Ok(Json(detail))
-}
-
-pub async fn search_products(
-    State(state): State<AppState>,
-    Query(query): Query<SearchQuery>,
-) -> Result<Json<ProductPageDto>, ApiError> {
-    let q = query
-        .q
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            ApiError::unprocessable("INVALID_QUERY", "Search query 'q' is required.", vec![])
-        })?;
-
-    let limit = query.limit.unwrap_or(20).clamp(1, 100);
-    let cursor_id = query
-        .cursor
-        .as_deref()
-        .map(Uuid::parse_str)
-        .transpose()
-        .map_err(|_| ApiError::bad_request("INVALID_CURSOR", "Invalid pagination cursor."))?;
-    let pattern = format!("%{q}%");
-
-    let rows = sqlx::query(
-        "SELECT p.id, p.vendor_id, v.name AS vendor_name, p.slug, p.name, p.summary,
-                p.category, p.state, p.version, p.active_price_version_id
-         FROM products p
-         JOIN vendors v ON v.id = p.vendor_id
-         WHERE p.state = 'published' AND p.demo_id IS NULL
-           AND (p.name ILIKE $1 OR p.summary ILIKE $1 OR p.description ILIKE $1)
-           AND ($2::text IS NULL OR p.category = $2)
-           AND ($3::uuid IS NULL OR p.id > $3)
-         ORDER BY p.id ASC
-         LIMIT $4",
-    )
-    .bind(&pattern)
-    .bind(query.category.as_deref().map(str::trim))
-    .bind(cursor_id)
-    .bind(limit + 1)
-    .fetch_all(&state.pool)
-    .await
-    .map_err(|_| ApiError::internal("failed to search products"))?;
-
-    let page = build_product_page(&state.pool, rows, limit).await?;
-    Ok(Json(page))
 }
