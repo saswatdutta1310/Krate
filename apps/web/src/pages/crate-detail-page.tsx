@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from "react-router-dom";
 import { Check, Copy, Share2 } from "lucide-react";
 import { apiClient, toApiError } from "@/api/client";
 import { CrateJoinPanel } from "@/components/crate/crate-join-panel";
+import { CratePricingPanel } from "@/components/crate/crate-pricing-panel";
 import { CrateSlotGrid } from "@/components/crate/crate-slot-grid";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -378,29 +379,7 @@ export function CrateDetailPage() {
           )}
         </div>
 
-        <aside className="space-y-4 rounded-lg border border-border bg-surface p-4">
-          <h2 className="font-mono-tabular text-xs uppercase tracking-wider text-ink-muted">
-            LIVE PRICE
-          </h2>
-          <div className="font-mono-tabular text-2xl font-semibold text-ink">
-            {formatMinorMoney(
-              activeCrate.current_unit_price.amount,
-              activeCrate.current_unit_price.currency,
-            )}
-            <span className="ml-1 text-xs font-normal text-ink-muted">
-              / seat
-            </span>
-          </div>
-          <p className="text-xs text-ink-muted">
-            Guaranteed maximum:{" "}
-            <span className="font-mono-tabular font-medium text-ink">
-              {formatMinorMoney(
-                activeCrate.promised_max_unit_price.amount,
-                activeCrate.promised_max_unit_price.currency,
-              )}
-            </span>
-          </p>
-        </aside>
+        <CratePricingPanel crate={activeCrate} />
       </div>
     </div>
   );
