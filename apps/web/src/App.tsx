@@ -1,4 +1,5 @@
 import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { ProtectedRoute } from "@/components/auth/protected-route";
 import { AppShell } from "@/components/layout/app-shell";
 import { AuthProvider } from "@/lib/auth";
 import { ThemeProvider } from "@/lib/theme";
@@ -23,8 +24,10 @@ export function App() {
               <Route path="c/:code" element={<CrateDetailPage />} />
               <Route path="login" element={<LoginPage />} />
               <Route path="register" element={<RegisterPage />} />
-              <Route path="orders" element={<OrdersPage />} />
-              <Route path="host" element={<HostPage />} />
+              <Route element={<ProtectedRoute />}>
+                <Route path="orders" element={<OrdersPage />} />
+                <Route path="host" element={<HostPage />} />
+              </Route>
               <Route path="*" element={<NotFoundPage />} />
             </Route>
           </Routes>
