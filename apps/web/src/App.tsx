@@ -11,6 +11,7 @@ import { JoinPage } from "@/pages/join-page";
 import { LoginPage } from "@/pages/login-page";
 import { NotFoundPage } from "@/pages/not-found-page";
 import { OrdersPage } from "@/pages/orders-page";
+import { ProductPage } from "@/pages/product-page";
 import { RegisterPage } from "@/pages/register-page";
 
 export function App() {
@@ -22,6 +23,7 @@ export function App() {
             <Route element={<AppShell />}>
               <Route index element={<CratesPage />} />
               <Route path="catalog" element={<CatalogPage />} />
+              <Route path="products/:productId" element={<ProductPage />} />
               <Route path="join" element={<JoinPage />} />
               <Route path="c/:code" element={<CrateDetailPage />} />
               <Route path="login" element={<LoginPage />} />
