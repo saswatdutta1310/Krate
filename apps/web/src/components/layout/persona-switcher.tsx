@@ -1,27 +1,50 @@
 import { useState } from "react";
 import { Users } from "lucide-react";
+import { setSessionFromAuthResponse } from "@/api/client";
 import { useAuth } from "@/lib/auth-context";
+import { useOptionalDemo } from "@/lib/demo-context";
 import { cn } from "@/lib/utils";
 
 interface DemoPersona {
   id: "buyer" | "teammate" | "vendor";
   label: string;
   email: string;
+  demoRoles: string[];
 }
 
 const DEMO_PERSONAS: DemoPersona[] = [
-  { id: "buyer", label: "Buyer", email: "maya@example.com" },
-  { id: "teammate", label: "Teammate", email: "alex@example.com" },
-  { id: "vendor", label: "Vendor", email: "vendor@forgeworks.dev" },
+  { id: "buyer", label: "Buyer", email: "maya@example.com", demoRoles: ["host", "buyer"] },
+  { id: "teammate", label: "Teammate", email: "alex@example.com", demoRoles: ["buyer_1", "teammate"] },
+  { id: "vendor", label: "Vendor", email: "vendor@forgeworks.dev", demoRoles: ["vendor", "buyer_2"] },
 ];
 
 export function PersonaSwitcher() {
   const { status, user, login } = useAuth();
+  const demo = useOptionalDemo();
   const [switchingId, setSwitchingId] = useState<string | null>(null);
 
   async function handleSelect(persona: DemoPersona) {
     setSwitchingId(persona.id);
     try {
+      const demoMatch = demo?.session?.personas?.find((p) =>
+        persona.demoRoles.includes(p.role),
+      );
+      if (demoMatch) {
+        setSessionFromAuthResponse({
+          access_token: demoMatch.access_token,
+          token_type: "Bearer",
+          csrf_token: "",
+          expires_in_seconds: 7200,
+          user: {
+            id: demoMatch.user_id,
+            email: demoMatch.email,
+            display_name: demoMatch.display_name,
+            is_vendor: demoMatch.role === "vendor",
+          },
+        });
+        return;
+      }
+
       await login({
         email: persona.email,
         password: "correct-horse-battery-staple",
@@ -42,9 +65,13 @@ export function PersonaSwitcher() {
         Persona
       </span>
       {DEMO_PERSONAS.map((persona) => {
+        const demoMatch = demo?.session?.personas?.find((p) =>
+          persona.demoRoles.includes(p.role),
+        );
+        const activeEmail = demoMatch?.email ?? persona.email;
         const isActive =
           status === "authenticated" &&
-          user?.email.toLowerCase() === persona.email.toLowerCase();
+          user?.email.toLowerCase() === activeEmail.toLowerCase();
         const isBusy = switchingId === persona.id;
 
         return (

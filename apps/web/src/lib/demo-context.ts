@@ -1,7 +1,18 @@
 import { createContext, useContext } from "react";
 import type { components } from "@/api/schema";
 
-export type DemoSessionResponse = components["schemas"]["DemoSessionResponse"];
+export type DemoSessionResponse = components["schemas"]["DemoSessionResponse"] & {
+  crate_id?: string;
+  product_id?: string;
+  active_persona?: string;
+  personas?: Array<{
+    role: string;
+    user_id: string;
+    email: string;
+    display_name: string;
+    access_token: string;
+  }>;
+};
 
 export interface DemoContextValue {
   session: DemoSessionResponse | null;

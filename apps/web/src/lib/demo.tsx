@@ -1,5 +1,5 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { apiClient, toApiError } from "@/api/client";
+import { apiClient, setSessionFromAuthResponse, toApiError } from "@/api/client";
 import { DemoContext, type DemoSessionResponse } from "./demo-context";
 
 const STORAGE_KEY = "stackcrate.demoSession";
@@ -42,6 +42,27 @@ function saveStoredSession(session: DemoSessionResponse | null): void {
   }
 }
 
+function activateInitialDemoPersona(data: DemoSessionResponse): void {
+  const persona =
+    data.personas?.find((p) => p.role === data.active_persona) ??
+    data.personas?.[0];
+  if (!persona) {
+    return;
+  }
+  setSessionFromAuthResponse({
+    access_token: persona.access_token,
+    token_type: "Bearer",
+    csrf_token: "",
+    expires_in_seconds: 7200,
+    user: {
+      id: persona.user_id,
+      email: persona.email,
+      display_name: persona.display_name,
+      is_vendor: persona.role === "vendor",
+    },
+  });
+}
+
 export function DemoProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<DemoSessionResponse | null>(
     loadStoredSession,
@@ -60,9 +81,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (apiErr || !data) {
         throw toApiError(apiErr, response);
       }
-      setSession(data);
-      saveStoredSession(data);
-      return data;
+      const typed = data as DemoSessionResponse;
+      setSession(typed);
+      saveStoredSession(typed);
+      activateInitialDemoPersona(typed);
+      return typed;
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to start demo session.",
@@ -89,9 +112,11 @@ export function DemoProvider({ children }: { children: ReactNode }) {
       if (apiErr || !data) {
         throw toApiError(apiErr, response);
       }
-      setSession(data);
-      saveStoredSession(data);
-      return data;
+      const typed = data as DemoSessionResponse;
+      setSession(typed);
+      saveStoredSession(typed);
+      activateInitialDemoPersona(typed);
+      return typed;
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to reset demo session.",
