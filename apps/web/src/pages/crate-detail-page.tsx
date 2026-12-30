@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Check, Copy, Share2 } from "lucide-react";
 import { apiClient, toApiError } from "@/api/client";
@@ -16,6 +16,10 @@ import {
   type CrateDetail,
   type CratePreview,
 } from "@/lib/crate";
+import {
+  useCrateLiveUpdates,
+  type CrateEventPayload,
+} from "@/lib/crate-stream";
 import { formatCountdown, formatMinorMoney } from "@/lib/format";
 
 export function CrateDetailPage() {
@@ -32,59 +36,145 @@ export function CrateDetailPage() {
   const [serverOffsetMs, setServerOffsetMs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [copiedLink, setCopiedLink] = useState(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState("");
 
-  const loadCrate = useCallback(async () => {
-    if (!normalizedCode) {
-      setNotFound(true);
-      setLoading(false);
-      return;
-    }
-    setLoading(true);
-    setNotFound(false);
-    setError(null);
+  const prevPriceRef = useRef<number | null>(null);
+  const prevStateRef = useRef<string | null>(null);
 
-    try {
-      const previewRes = await apiClient.GET("/crates/code/{code}", {
-        params: { path: { code: normalizedCode } },
-      });
-      if (previewRes.response.status === 404) {
+  const loadCrate = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!normalizedCode) {
         setNotFound(true);
-        setPreview(null);
-        setDetail(null);
+        setLoading(false);
         return;
       }
-      if (previewRes.error || !previewRes.data) {
-        throw toApiError(previewRes.error, previewRes.response);
+      const silent = options?.silent ?? false;
+      if (!silent) {
+        setLoading(true);
+      }
+      setNotFound(false);
+      if (!silent) {
+        setError(null);
       }
 
-      setServerOffsetMs(parseServerClockOffsetMs(previewRes.response));
-      setPreview(previewRes.data);
-
-      if (authStatus === "authenticated") {
-        const detailRes = await apiClient.GET("/crates/{crateId}", {
-          params: { path: { crateId: previewRes.data.id } },
+      try {
+        const previewRes = await apiClient.GET("/crates/code/{code}", {
+          params: { path: { code: normalizedCode } },
         });
-        if (detailRes.data) {
-          setServerOffsetMs(parseServerClockOffsetMs(detailRes.response));
-          setDetail(detailRes.data);
+        if (previewRes.response.status === 404) {
+          setNotFound(true);
+          setPreview(null);
+          setDetail(null);
+          return;
+        }
+        if (previewRes.error || !previewRes.data) {
+          throw toApiError(previewRes.error, previewRes.response);
+        }
+
+        setServerOffsetMs(parseServerClockOffsetMs(previewRes.response));
+        setPreview(previewRes.data);
+
+        if (authStatus === "authenticated") {
+          const detailRes = await apiClient.GET("/crates/{crateId}", {
+            params: { path: { crateId: previewRes.data.id } },
+          });
+          if (detailRes.data) {
+            setServerOffsetMs(parseServerClockOffsetMs(detailRes.response));
+            setDetail(detailRes.data);
+          } else {
+            setDetail(null);
+          }
         } else {
           setDetail(null);
         }
-      } else {
-        setDetail(null);
+      } catch (err) {
+        if (!silent) {
+          setError(err instanceof Error ? err.message : "Failed to load crate.");
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load crate.");
-    } finally {
-      setLoading(false);
-    }
-  }, [authStatus, normalizedCode]);
+    },
+    [authStatus, normalizedCode],
+  );
 
   useEffect(() => {
     void loadCrate();
   }, [loadCrate]);
 
   const activeCrate = detail ?? preview;
+  const activeStateMeta = activeCrate
+    ? describeCrateState(activeCrate.state)
+    : null;
+
+  const handleLiveEvent = useCallback((payload: CrateEventPayload) => {
+    setPreview((prev) =>
+      prev && prev.id === payload.crate_id && payload.version > prev.version
+        ? {
+            ...prev,
+            version: payload.version,
+            state: payload.state,
+            authorized_seats: payload.authorized_seats,
+            current_unit_price: payload.current_unit_price,
+          }
+        : prev,
+    );
+    setDetail((prev) =>
+      prev && prev.id === payload.crate_id && payload.version > prev.version
+        ? {
+            ...prev,
+            version: payload.version,
+            state: payload.state,
+            authorized_seats: payload.authorized_seats,
+            current_unit_price: payload.current_unit_price,
+          }
+        : prev,
+    );
+  }, []);
+
+  const handleResync = useCallback(async () => {
+    await loadCrate({ silent: true });
+  }, [loadCrate]);
+
+  const streamStatus = useCrateLiveUpdates({
+    crateId: activeCrate?.id ?? null,
+    version: activeCrate?.version ?? null,
+    isTerminal: activeStateMeta?.isTerminal ?? false,
+    enabled: authStatus === "authenticated" && Boolean(activeCrate),
+    onEvent: handleLiveEvent,
+    onResync: handleResync,
+  });
+
+  useEffect(() => {
+    if (!activeCrate) {
+      return;
+    }
+    const nextAmount = activeCrate.current_unit_price.amount;
+    const nextState = activeCrate.state;
+    const messages: string[] = [];
+
+    if (prevPriceRef.current !== null && prevPriceRef.current !== nextAmount) {
+      const formatted = formatMinorMoney(
+        nextAmount,
+        activeCrate.current_unit_price.currency,
+      );
+      messages.push(
+        `Live price updated to ${formatted} per seat for ${activeCrate.authorized_seats} authorized seats.`,
+      );
+    }
+    if (prevStateRef.current !== null && prevStateRef.current !== nextState) {
+      messages.push(`Crate status changed to ${nextState}.`);
+    }
+
+    prevPriceRef.current = nextAmount;
+    prevStateRef.current = nextState;
+
+    if (messages.length > 0) {
+      setLiveAnnouncement(messages.join(" "));
+    }
+  }, [activeCrate]);
 
   useEffect(() => {
     if (!activeCrate || activeCrate.state !== "OPEN") {
@@ -201,6 +291,15 @@ export function CrateDetailPage() {
             <span className="font-mono-tabular text-xs text-ink-subtle">
               v{activeCrate.version}
             </span>
+            {streamStatus === "live" && (
+              <Badge variant="ok">LIVE</Badge>
+            )}
+            {streamStatus === "reconnecting" && (
+              <Badge variant="warn">RECONNECTING</Badge>
+            )}
+          </div>
+          <div className="sr-only" aria-live="polite" aria-atomic="true">
+            {liveAnnouncement}
           </div>
           <h1 className="mt-1 text-xl font-semibold tracking-tight text-ink">
             {activeCrate.product_name}
@@ -261,7 +360,7 @@ export function CrateDetailPage() {
             <CrateJoinPanel
               crate={activeCrate}
               currentUserId={user.id}
-              onUpdated={loadCrate}
+              onUpdated={handleResync}
             />
           ) : (
             activeCrate.state === "OPEN" && (

@@ -911,6 +911,27 @@ export const handlers = [
     return HttpResponse.json(target, { status: 200 });
   }),
 
+  http.get("/api/v1/events/crates/:crateId", ({ request }) => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(": connected\n\n"));
+        const onAbort = () => {
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed.
+          }
+        };
+        request.signal.addEventListener("abort", onAbort, { once: true });
+      },
+    });
+    return new HttpResponse(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  }),
+
   http.get("/api/v1/checkout/orders", ({ request }) => {
     const url = new URL(request.url);
     const cursor = url.searchParams.get("cursor");

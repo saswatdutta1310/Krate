@@ -322,3 +322,15 @@ export const apiClient = createClient<paths>({
   fetch: authFetch,
   Request: SafeRequest as unknown as typeof Request,
 });
+
+export function authorizedFetch(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  const url = path.startsWith("http") ? path : `${API_BASE_URL}${path}`;
+  const req = SafeRequest(url, {
+    credentials: "include",
+    ...init,
+  });
+  return authFetch(req);
+}
