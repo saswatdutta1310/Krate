@@ -1,0 +1,465 @@
+openapi: 3.0.3
+info:
+  title: StackCrate API
+  version: 1.0.0
+  description: >
+    Group checkout API for vendor-authorized volume seats of developer tools
+    and digital assets.
+
+servers:
+  - url: /api/v1
+    description: Relative API base path
+  - url: http://127.0.0.1:8080/api/v1
+    description: Local development server
+
+tags:
+  - name: Auth
+    description: Authentication, rotating refresh cookies, and CSRF tokens
+  - name: Catalog
+    description: Published products and immutable price versions
+  - name: Search
+    description: Product search
+  - name: Vendor
+    description: Vendor product, pricing, and license key inventory management
+  - name: Checkout
+    description: Orders and signed PSP webhook handling
+  - name: Licenses
+    description: Issued individual license keys
+  - name: Crates
+    description: Group checkout crates and lifecycle transitions
+  - name: Seats
+    description: Joining and leaving crate seats
+  - name: Events
+    description: Real-time SSE streams backed by Postgres LISTEN/NOTIFY
+  - name: Demo
+    description: Scoped demo session management
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: maya@example.com
+              password: correct-horse-battery-staple
+              display_name: Maya Lin
+      responses:
+        '201':
+          description: User registered and access token issued
+          headers:
+            Set-Cookie:
+              description: HttpOnly rotating refresh_token cookie
+              schema:
+                type: string
+                example: refresh_token=opaque; HttpOnly; SameSite=Lax; Path=/api/v1/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1c3JfMDFKWCIsImV4cCI6MTczNTUyOTQwMH0.sig
+                token_type: Bearer
+                expires_in_seconds: 900
+                csrf_token: csrf_7f9a2c4e1b8d
+                user:
+                  id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                  email: maya@example.com
+                  display_name: Maya Lin
+                  is_vendor: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Authenticate with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: maya@example.com
+              password: correct-horse-battery-staple
+      responses:
+        '200':
+          description: Authenticated and access token issued
+          headers:
+            Set-Cookie:
+              description: HttpOnly rotating refresh_token cookie
+              schema:
+                type: string
+                example: refresh_token=opaque; HttpOnly; SameSite=Lax; Path=/api/v1/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1c3JfMDFKWCIsImV4cCI6MTczNTUyOTQwMH0.sig
+                token_type: Bearer
+                expires_in_seconds: 900
+                csrf_token: csrf_7f9a2c4e1b8d
+                user:
+                  id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                  email: maya@example.com
+                  display_name: Maya Lin
+                  is_vendor: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate refresh token cookie and issue a new access token
+      security:
+        - refreshCookie: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: Token rotated and new access token issued
+          headers:
+            Set-Cookie:
+              description: Rotated HttpOnly refresh_token cookie
+              schema:
+                type: string
+                example: refresh_token=opaque_next; HttpOnly; SameSite=Lax; Path=/api/v1/auth
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthTokenResponse'
+              example:
+                access_token: eyJhbGciOiJFZERTQSJ9.eyJzdWIiOiJ1c3JfMDFKWCIsImV4cCI6MTczNTUzMDMwMH0.sig2
+                token_type: Bearer
+                expires_in_seconds: 900
+                csrf_token: csrf_3d1e5f7a9c2b
+                user:
+                  id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                  email: maya@example.com
+                  display_name: Maya Lin
+                  is_vendor: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke current refresh token family and clear cookie
+      security:
+        - refreshCookie: []
+          csrfHeader: []
+      responses:
+        '204':
+          description: Logged out and refresh cookie cleared
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /auth/csrf:
+    get:
+      tags: [Auth]
+      summary: Obtain a CSRF token for cookie-authenticated routes
+      responses:
+        '200':
+          description: Active CSRF token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfResponse'
+              example:
+                csrf_token: csrf_7f9a2c4e1b8d
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get the authenticated user profile
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Current user profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+              example:
+                id: usr_01JX8A2B3C4D5E6F7G8H9J0K
+                email: maya@example.com
+                display_name: Maya Lin
+                is_vendor: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    refreshCookie:
+      type: apiKey
+      in: cookie
+      name: refresh_token
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >
+        Client-generated idempotency key scoped per user with a request body hash.
+        Reusing the same key with a different body returns 422; a concurrent
+        in-flight request with the same key returns 409.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+      example: idem_01JX8B9C0D1E2F3G4H5J6K7L
+    CursorParam:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from a previous page's next_cursor
+      schema:
+        type: string
+      example: cur_01JX8A2B3C4D5E6F7G8H9J0K
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      description: Maximum number of items to return
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      example: 20
+
+  schemas:
+    ProblemDetails:
+      type: object
+      required:
+        - type
+        - title
+        - status
+        - detail
+        - code
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+        code:
+          type: string
+        errors:
+          type: array
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+
+    Money:
+      type: object
+      description: Monetary amount in integer minor units plus ISO 4217 currency code
+      required:
+        - amount
+        - currency
+      properties:
+        amount:
+          type: integer
+          format: int64
+          description: Amount in minor units (e.g. cents)
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+          description: ISO 4217 currency code
+
+    PageInfo:
+      type: object
+      required:
+        - next_cursor
+        - has_more
+      properties:
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
+
+    RegisterRequest:
+      type: object
+      required: [email, password, display_name]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 12
+          maxLength: 128
+        display_name:
+          type: string
+          minLength: 1
+          maxLength: 80
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 1
+
+    UserProfile:
+      type: object
+      required: [id, email, display_name, is_vendor]
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+          format: email
+        display_name:
+          type: string
+        is_vendor:
+          type: boolean
+
+    AuthTokenResponse:
+      type: object
+      required: [access_token, token_type, expires_in_seconds, csrf_token, user]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          enum: [Bearer]
+        expires_in_seconds:
+          type: integer
+        csrf_token:
+          type: string
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
+    CsrfResponse:
+      type: object
+      required: [csrf_token]
+      properties:
+        csrf_token:
+          type: string
+
+  responses:
+    BadRequest:
+      description: Malformed request or missing required header
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/bad-request
+            title: Bad Request
+            status: 400
+            detail: Missing required Idempotency-Key header.
+            instance: /api/v1/crates
+            code: BAD_REQUEST
+    Unauthorized:
+      description: Authentication required or token invalid/reused
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/unauthorized
+            title: Unauthorized
+            status: 401
+            detail: Access token is missing or expired.
+            instance: /api/v1/auth/me
+            code: UNAUTHORIZED
+    Forbidden:
+      description: Caller lacks permission or CSRF validation failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/forbidden
+            title: Forbidden
+            status: 403
+            detail: Invalid or missing CSRF token.
+            instance: /api/v1/auth/refresh
+            code: FORBIDDEN
+    NotFound:
+      description: Requested resource was not found
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/not-found
+            title: Not Found
+            status: 404
+            detail: Resource was not found.
+            instance: /api/v1/crates/crt_missing
+            code: NOT_FOUND
+    Conflict:
+      description: State conflict or idempotent request still in progress
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/conflict
+            title: Conflict
+            status: 409
+            detail: A request with this Idempotency-Key is still running.
+            instance: /api/v1/crates/crt_01JX/join
+            code: IDEMPOTENCY_IN_FLIGHT
+    UnprocessableEntity:
+      description: Validation error or idempotency key reused with a different body
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: https://stackcrate.dev/problems/unprocessable-entity
+            title: Unprocessable Entity
+            status: 422
+            detail: Idempotency-Key was already used with a different request payload.
+            instance: /api/v1/crates/crt_01JX/join
+            code: IDEMPOTENCY_MISMATCH
+            errors:
+              - field: Idempotency-Key
+                message: Payload hash does not match original request.
