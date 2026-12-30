@@ -247,19 +247,60 @@ function shouldSkipAuthRefresh(url: string): boolean {
   return false;
 }
 
+const foreignSignalMap = new WeakMap<Request, AbortSignal>();
+
+function SafeRequest(input: RequestInfo | URL, init?: RequestInit): Request {
+  try {
+    return new globalThis.Request(input, init);
+  } catch (err) {
+    if (init?.signal && err instanceof TypeError) {
+      const { signal, ...rest } = init;
+      const req = new globalThis.Request(input, rest);
+      foreignSignalMap.set(req, signal);
+      return req;
+    }
+    throw err;
+  }
+}
+
+async function fetchWithForeignSignal(req: Request): Promise<Response> {
+  const signal = foreignSignalMap.get(req);
+  if (!signal) {
+    return globalThis.fetch(req);
+  }
+  if (signal.aborted) {
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+  return new Promise<Response>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException("The operation was aborted.", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    globalThis.fetch(req).then(
+      (res) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err instanceof Error ? err : new Error(String(err)));
+      },
+    );
+  });
+}
+
 async function authFetch(input: Request): Promise<Response> {
   const skipAuth = shouldSkipAuthRefresh(input.url);
   const originalClone = skipAuth ? null : input.clone();
 
-  const requestWithToken = new Request(input);
   if (!skipAuth && currentSession?.accessToken) {
-    requestWithToken.headers.set(
+    input.headers.set(
       "Authorization",
       `Bearer ${currentSession.accessToken}`,
     );
   }
 
-  const response = await globalThis.fetch(requestWithToken);
+  const response = await fetchWithForeignSignal(input);
 
   if (response.status !== 401 || skipAuth || !originalClone) {
     return response;
@@ -270,7 +311,7 @@ async function authFetch(input: Request): Promise<Response> {
     return response;
   }
 
-  const retryRequest = new Request(originalClone);
+  const retryRequest = SafeRequest(originalClone);
   retryRequest.headers.set("Authorization", `Bearer ${refreshed.access_token}`);
   return globalThis.fetch(retryRequest);
 }
@@ -279,4 +320,5 @@ export const apiClient = createClient<paths>({
   baseUrl: API_BASE_URL,
   credentials: "include",
   fetch: authFetch,
+  Request: SafeRequest as unknown as typeof Request,
 });
