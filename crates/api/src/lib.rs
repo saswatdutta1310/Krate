@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod config;
 pub mod error;
+pub mod inventory;
 pub mod middleware;
 pub mod rate_limit;
 pub mod state;
@@ -55,6 +56,18 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/vendor/products/{productId}/publish",
             post(catalog::vendor::publish_product),
+        )
+        .route(
+            "/api/v1/vendor/products/{productId}/keys",
+            post(inventory::upload_keys),
+        )
+        .route(
+            "/api/v1/vendor/products/{productId}/inventory",
+            get(inventory::get_inventory),
+        )
+        .route(
+            "/api/v1/vendor/products/{productId}/inventory/ledger",
+            get(inventory::list_inventory_ledger),
         )
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))

@@ -5,6 +5,7 @@ pub struct Config {
     pub database_url: String,
     pub api_addr: SocketAddr,
     pub jwt_secret: String,
+    pub key_encryption_secret: String,
     pub access_token_ttl_seconds: i64,
     pub refresh_token_ttl_seconds: i64,
     pub auth_rate_limit_per_minute: usize,
@@ -21,6 +22,8 @@ impl Config {
             .map_err(|e| format!("invalid API_ADDR '{addr_raw}': {e}"))?;
         let jwt_secret =
             std::env::var("JWT_SECRET").unwrap_or_else(|_| "dev-secret-change-me".into());
+        let key_encryption_secret =
+            std::env::var("KEY_ENCRYPTION_SECRET").unwrap_or_else(|_| jwt_secret.clone());
         let access_token_ttl_seconds = parse_i64_env("ACCESS_TOKEN_TTL_SECONDS", 900)?;
         let refresh_token_ttl_seconds =
             parse_i64_env("REFRESH_TOKEN_TTL_SECONDS", 60 * 60 * 24 * 14)?;
@@ -30,6 +33,7 @@ impl Config {
             database_url,
             api_addr,
             jwt_secret,
+            key_encryption_secret,
             access_token_ttl_seconds,
             refresh_token_ttl_seconds,
             auth_rate_limit_per_minute,

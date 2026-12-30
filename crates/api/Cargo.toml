@@ -4,8 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+aes-gcm = "0.10"
 argon2 = "0.5"
 axum = "0.8"
+base64 = "0.22"
 domain = { path = "../domain" }
 http = "1"
 jsonwebtoken = "9"
