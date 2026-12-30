@@ -255,7 +255,9 @@ impl PaymentProvider for MockPsp {
 
         let now = Instant::now();
         let res = if force_decline {
-            Err(PspError::Declined("capture declined by fault injection".into()))
+            Err(PspError::Declined(
+                "capture declined by fault injection".into(),
+            ))
         } else {
             match guard.payments.get_mut(&req.psp_payment_id) {
                 None => Err(PspError::NotFound(req.psp_payment_id.clone())),

@@ -1060,6 +1060,7 @@ dependencies = [
  "async-trait",
  "domain",
  "psp",
+ "serde_json",
  "tokio",
  "uuid",
 ]
