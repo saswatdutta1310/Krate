@@ -4,6 +4,7 @@ import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
+import { PersonaSwitcher } from "./persona-switcher";
 import { ThemeToggle } from "./theme-toggle";
 
 interface NavItem {
@@ -115,6 +116,7 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2">
+            <PersonaSwitcher />
             {status === "authenticated" && user ? (
               <div className="hidden items-center gap-2 md:flex">
                 <span className="max-w-36 truncate font-mono-tabular text-xs text-ink-muted">

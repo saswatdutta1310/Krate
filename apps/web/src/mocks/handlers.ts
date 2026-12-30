@@ -30,6 +30,24 @@ const DEFAULT_USER: UserProfile = {
   is_vendor: true,
 };
 
+const PERSONA_USERS: Record<string, UserProfile> = {
+  "maya@example.com": DEFAULT_USER,
+  "alex@example.com": {
+    id: "usr_01JX8A2B3C4D5E6F7G8H9J0T",
+    email: "alex@example.com",
+    display_name: "Alex Rivera",
+    is_vendor: false,
+  },
+  "vendor@forgeworks.dev": {
+    id: "usr_01JX8A2B3C4D5E6F7G8H9J0V",
+    email: "vendor@forgeworks.dev",
+    display_name: "ForgeWorks Ops",
+    is_vendor: true,
+  },
+};
+
+let activeMockUser: UserProfile = DEFAULT_USER;
+
 export const MOCK_PRODUCTS: ProductDetail[] = [
   {
     id: "prd_01JX8100000000000000000001",
@@ -329,11 +347,14 @@ export const handlers = [
         { status: 401 },
       );
     }
+    const matched = PERSONA_USERS[body.email.toLowerCase()];
+    const user: UserProfile = matched ?? {
+      ...DEFAULT_USER,
+      email: body.email,
+    };
+    activeMockUser = user;
     return HttpResponse.json(
-      makeAuthResponse("token_initial_login", "csrf_mock_token", {
-        ...DEFAULT_USER,
-        email: body.email,
-      }),
+      makeAuthResponse("token_initial_login", "csrf_mock_token", user),
       { status: 200 },
     );
   }),
@@ -726,7 +747,7 @@ export const handlers = [
       }
       const alreadyJoined = target.seats.some(
         (s) =>
-          s.user_id === DEFAULT_USER.id &&
+          s.user_id === activeMockUser.id &&
           (s.payment_state === "AUTHORIZED" || s.payment_state === "AUTHORIZING"),
       );
       if (alreadyJoined) {
@@ -742,7 +763,7 @@ export const handlers = [
       const newSeat = {
         id: seatId,
         crate_id: target.id,
-        user_id: DEFAULT_USER.id,
+        user_id: activeMockUser.id,
         payment_id: paymentId,
         payment_state: "AUTHORIZED" as const,
         authorized_amount: target.promised_max_unit_price,
@@ -766,7 +787,7 @@ export const handlers = [
         id: orderId,
         crate_id: target.id,
         seat_id: seatId,
-        user_id: DEFAULT_USER.id,
+        user_id: activeMockUser.id,
         product_name: target.product_name,
         authorized_amount: target.promised_max_unit_price,
         final_amount: null,
@@ -859,7 +880,7 @@ export const handlers = [
     }
     const seatIdx = target.seats.findIndex(
       (s) =>
-        s.user_id === DEFAULT_USER.id &&
+        s.user_id === activeMockUser.id &&
         (s.payment_state === "AUTHORIZED" || s.payment_state === "AUTHORIZING"),
     );
     if (seatIdx === -1) {
