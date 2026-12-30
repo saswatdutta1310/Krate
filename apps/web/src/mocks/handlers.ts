@@ -17,6 +17,9 @@ type UpdateProductRequest = components["schemas"]["UpdateProductRequest"];
 type CreatePriceVersionRequest = components["schemas"]["CreatePriceVersionRequest"];
 type UploadLicenseKeysRequest = components["schemas"]["UploadLicenseKeysRequest"];
 type InventoryLedgerEntry = components["schemas"]["InventoryLedgerEntry"];
+type CreateCrateRequest = components["schemas"]["CreateCrateRequest"];
+type OrderSummary = components["schemas"]["OrderSummary"];
+type LicenseKeySummary = components["schemas"]["LicenseKeySummary"];
 
 const DEFAULT_USER: UserProfile = {
   id: "usr_01JX8A2B3C4D5E6F7G8H9J0K",
@@ -211,6 +214,31 @@ const LEDGER_ENTRIES: Record<string, InventoryLedgerEntry[]> = {
     },
   ],
 };
+
+export const MOCK_ORDERS: OrderSummary[] = [
+  {
+    id: "ord_01JX8600000000000000000001",
+    crate_id: "crt_01JX8300000000000000000001",
+    seat_id: "set_01JX8400000000000000000001",
+    user_id: DEFAULT_USER.id,
+    product_name: "Forge Profiler Pro",
+    authorized_amount: { amount: 4900, currency: "USD" },
+    final_amount: { amount: 2900, currency: "USD" },
+    payment_state: "CAPTURED",
+    created_at: "2026-12-30T08:52:00Z",
+  },
+];
+
+export const MOCK_LICENSES: LicenseKeySummary[] = [
+  {
+    id: "key_01JX8800000000000000000001",
+    order_id: "ord_01JX8600000000000000000001",
+    product_id: "prd_01JX8100000000000000000001",
+    product_name: "Forge Profiler Pro",
+    key_value: "FORGE-9X2K-7M4P-1Q8R",
+    issued_at: "2026-12-30T09:01:00Z",
+  },
+];
 
 export const handlers = [
   http.get("/api/v1/auth/csrf", () => {
@@ -512,5 +540,143 @@ export const handlers = [
       },
       { status: 200 },
     );
+  }),
+
+  http.post("/api/v1/crates", async ({ request }) => {
+    const idemKey = request.headers.get("Idempotency-Key");
+    if (!idemKey) {
+      return HttpResponse.json(
+        problem(400, "BAD_REQUEST", "Missing required Idempotency-Key header."),
+        { status: 400 },
+      );
+    }
+    const body = (await request.json()) as CreateCrateRequest;
+    const product = MOCK_PRODUCTS.find((p) => p.id === body.product_id);
+    if (!product) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Product not found."), {
+        status: 404,
+      });
+    }
+    const tiers = product.active_price_version?.tiers ?? [];
+    const basePrice = tiers[0]?.unit_price ?? { amount: 4900, currency: "USD" };
+    return HttpResponse.json(
+      {
+        id: `crt_solo_${Date.now()}`,
+        code: "7K4M9P",
+        product_id: product.id,
+        product_name: product.name,
+        price_version_id: product.active_price_version?.id ?? "pvr_1",
+        host_id: DEFAULT_USER.id,
+        min_seats: body.min_seats,
+        max_seats: body.max_seats,
+        authorized_seats: 0,
+        current_unit_price: basePrice,
+        promised_max_unit_price: basePrice,
+        state: "OPEN",
+        version: 1,
+        expires_at: new Date(Date.now() + body.duration_hours * 3600 * 1000).toISOString(),
+        created_at: new Date().toISOString(),
+        tiers,
+        seats: [],
+      },
+      { status: 201 },
+    );
+  }),
+
+  http.post("/api/v1/crates/:crateId/join", ({ params, request }) => {
+    const idemKey = request.headers.get("Idempotency-Key");
+    if (!idemKey) {
+      return HttpResponse.json(
+        problem(400, "BAD_REQUEST", "Missing required Idempotency-Key header."),
+        { status: 400 },
+      );
+    }
+    const crateId = String(params.crateId ?? "crt_1");
+    const orderId = `ord_${Date.now()}`;
+    const paymentId = `pay_${Date.now()}`;
+    const seatId = `set_${Date.now()}`;
+    const unitPrice = { amount: 4900, currency: "USD" };
+    const newOrder: OrderSummary = {
+      id: orderId,
+      crate_id: crateId,
+      seat_id: seatId,
+      user_id: DEFAULT_USER.id,
+      product_name: "Forge Profiler Pro",
+      authorized_amount: unitPrice,
+      final_amount: unitPrice,
+      payment_state: "CAPTURED",
+      created_at: new Date().toISOString(),
+    };
+    MOCK_ORDERS.unshift(newOrder);
+    return HttpResponse.json(
+      {
+        crate: {
+          id: crateId,
+          code: "7K4M9P",
+          product_id: "prd_01JX8100000000000000000001",
+          product_name: "Forge Profiler Pro",
+          price_version_id: "pvr_01JX8100000000000000000010",
+          host_id: DEFAULT_USER.id,
+          min_seats: 1,
+          max_seats: 1,
+          authorized_seats: 1,
+          current_unit_price: unitPrice,
+          promised_max_unit_price: unitPrice,
+          state: "COMPLETED",
+          version: 2,
+          expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+          created_at: new Date().toISOString(),
+        },
+        seat: {
+          id: seatId,
+          crate_id: crateId,
+          user_id: DEFAULT_USER.id,
+          payment_id: paymentId,
+          payment_state: "CAPTURED",
+          authorized_amount: unitPrice,
+          captured_amount: unitPrice,
+          joined_at: new Date().toISOString(),
+        },
+        order_id: orderId,
+        payment_id: paymentId,
+      },
+      { status: 201 },
+    );
+  }),
+
+  http.get("/api/v1/checkout/orders", ({ request }) => {
+    const url = new URL(request.url);
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+    return HttpResponse.json(paginate(MOCK_ORDERS, cursor, limit), { status: 200 });
+  }),
+
+  http.get("/api/v1/checkout/orders/:orderId", ({ params }) => {
+    const order = MOCK_ORDERS.find((o) => o.id === params.orderId);
+    if (!order) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Order not found."), {
+        status: 404,
+      });
+    }
+    return HttpResponse.json(order, { status: 200 });
+  }),
+
+  http.get("/api/v1/licenses", ({ request }) => {
+    const url = new URL(request.url);
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+    return HttpResponse.json(paginate(MOCK_LICENSES, cursor, limit), {
+      status: 200,
+    });
+  }),
+
+  http.get("/api/v1/licenses/:licenseId", ({ params }) => {
+    const lic = MOCK_LICENSES.find((l) => l.id === params.licenseId);
+    if (!lic) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "License not found."), {
+        status: 404,
+      });
+    }
+    return HttpResponse.json(lic, { status: 200 });
   }),
 ];

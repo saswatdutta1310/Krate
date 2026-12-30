@@ -128,8 +128,11 @@ export function ProductPage() {
           <Button asChild variant="outline" size="sm">
             <Link to="/catalog">Catalog</Link>
           </Button>
-          <Button asChild size="sm">
+          <Button asChild variant="secondary" size="sm">
             <Link to="/join">Join a crate</Link>
+          </Button>
+          <Button asChild size="sm">
+            <Link to={`/checkout/${product.id}`}>Buy solo</Link>
           </Button>
         </div>
       </div>

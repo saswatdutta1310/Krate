@@ -13,6 +13,7 @@ import { NotFoundPage } from "@/pages/not-found-page";
 import { OrdersPage } from "@/pages/orders-page";
 import { ProductPage } from "@/pages/product-page";
 import { RegisterPage } from "@/pages/register-page";
+import { SoloCheckoutPage } from "@/pages/solo-checkout-page";
 import { VendorConsolePage } from "@/pages/vendor-console-page";
 import { VendorStorefrontPage } from "@/pages/vendor-storefront-page";
 
@@ -32,6 +33,7 @@ export function App() {
               <Route path="login" element={<LoginPage />} />
               <Route path="register" element={<RegisterPage />} />
               <Route element={<ProtectedRoute />}>
+                <Route path="checkout/:productId" element={<SoloCheckoutPage />} />
                 <Route path="orders" element={<OrdersPage />} />
                 <Route path="host" element={<HostPage />} />
                 <Route path="vendor" element={<VendorConsolePage />} />
