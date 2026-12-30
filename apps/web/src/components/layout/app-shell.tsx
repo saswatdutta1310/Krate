@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { LogOut, Menu, X } from "lucide-react";
+import { Activity, LogOut, Menu, X } from "lucide-react";
 import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { XRayDrawer } from "@/components/xray/xray-drawer";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import { PersonaSwitcher } from "./persona-switcher";
@@ -59,6 +60,7 @@ function CrateMark() {
 
 export function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [xrayOpen, setXrayOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const { status, user, logout } = useAuth();
   const navigate = useNavigate();
@@ -117,6 +119,16 @@ export function AppShell() {
 
           <div className="flex items-center gap-2">
             <PersonaSwitcher />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-expanded={xrayOpen}
+              onClick={() => setXrayOpen(true)}
+            >
+              <Activity className="size-3.5" aria-hidden="true" />
+              <span>X-Ray</span>
+            </Button>
             {status === "authenticated" && user ? (
               <div className="hidden items-center gap-2 md:flex">
                 <span className="max-w-36 truncate font-mono-tabular text-xs text-ink-muted">
@@ -247,6 +259,7 @@ export function AppShell() {
       >
         <Outlet />
       </main>
+      <XRayDrawer open={xrayOpen} onClose={() => setXrayOpen(false)} />
 
       <footer className="border-t border-border bg-surface">
         <div className="mx-auto flex max-w-6xl flex-col gap-1 px-4 py-3 text-xs text-ink-muted sm:flex-row sm:items-center sm:justify-between sm:px-6">

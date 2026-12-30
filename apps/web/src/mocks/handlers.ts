@@ -223,6 +223,24 @@ function problem(
 }
 
 const LEDGER_ENTRIES: Record<string, InventoryLedgerEntry[]> = {
+  prd_01JX8100000000000000000001: [
+    {
+      id: "led_01JX8200000000000000000010",
+      product_id: "prd_01JX8100000000000000000001",
+      delta: 45,
+      reason: "VENDOR_UPLOAD",
+      reference_id: "idem_seed_forge_01",
+      created_at: "2026-12-30T08:40:00Z",
+    },
+    {
+      id: "led_01JX8200000000000000000011",
+      product_id: "prd_01JX8100000000000000000001",
+      delta: -3,
+      reason: "SEAT_RESERVED",
+      reference_id: "crt_01JX8300000000000000000001",
+      created_at: "2026-12-30T08:52:00Z",
+    },
+  ],
   prd_01JX8100000000000000000002: [
     {
       id: "led_01JX8200000000000000000001",

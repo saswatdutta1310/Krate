@@ -15,6 +15,10 @@ export interface DemoContextValue {
 
 export const DemoContext = createContext<DemoContextValue | null>(null);
 
+export function useOptionalDemo(): DemoContextValue | null {
+  return useContext(DemoContext);
+}
+
 export function useDemo(): DemoContextValue {
   const ctx = useContext(DemoContext);
   if (!ctx) {

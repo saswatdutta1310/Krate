@@ -289,9 +289,91 @@ async function fetchWithForeignSignal(req: Request): Promise<Response> {
   });
 }
 
+export interface IdempotencyRecord {
+  id: string;
+  method: string;
+  path: string;
+  idempotencyKey: string;
+  status: number;
+  outcome: string;
+  timestamp: string;
+}
+
+const idempotencyRecords: IdempotencyRecord[] = [];
+const telemetryListeners = new Set<() => void>();
+
+export function getIdempotencyRecords(): IdempotencyRecord[] {
+  return idempotencyRecords;
+}
+
+export function subscribeIdempotencyRecords(listener: () => void): () => void {
+  telemetryListeners.add(listener);
+  return () => {
+    telemetryListeners.delete(listener);
+  };
+}
+
+function recordIdempotencyAttempt(
+  input: Request,
+  response: Response,
+  idempotencyKey: string,
+): void {
+  let path = input.url;
+  try {
+    path = new URL(input.url).pathname;
+  } catch {
+    // Keep raw url if relative.
+  }
+
+  const clone = response.clone();
+  void clone
+    .json()
+    .then((body: unknown) => {
+      let outcome = `HTTP ${response.status}`;
+      if (body && typeof body === "object" && "code" in body && typeof body.code === "string") {
+        outcome = body.code;
+      } else if (response.status >= 200 && response.status < 300) {
+        outcome = response.status === 201 ? "CREATED" : "OK";
+      }
+      idempotencyRecords.unshift({
+        id: `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        method: input.method,
+        path,
+        idempotencyKey,
+        status: response.status,
+        outcome,
+        timestamp: new Date().toISOString(),
+      });
+      if (idempotencyRecords.length > 30) {
+        idempotencyRecords.length = 30;
+      }
+      for (const listener of telemetryListeners) {
+        listener();
+      }
+    })
+    .catch(() => {
+      idempotencyRecords.unshift({
+        id: `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+        method: input.method,
+        path,
+        idempotencyKey,
+        status: response.status,
+        outcome: `HTTP ${response.status}`,
+        timestamp: new Date().toISOString(),
+      });
+      if (idempotencyRecords.length > 30) {
+        idempotencyRecords.length = 30;
+      }
+      for (const listener of telemetryListeners) {
+        listener();
+      }
+    });
+}
+
 async function authFetch(input: Request): Promise<Response> {
   const skipAuth = shouldSkipAuthRefresh(input.url);
   const originalClone = skipAuth ? null : input.clone();
+  const idempotencyKey = input.headers.get("Idempotency-Key");
 
   if (!skipAuth && currentSession?.accessToken) {
     input.headers.set(
@@ -303,17 +385,27 @@ async function authFetch(input: Request): Promise<Response> {
   const response = await fetchWithForeignSignal(input);
 
   if (response.status !== 401 || skipAuth || !originalClone) {
+    if (idempotencyKey) {
+      recordIdempotencyAttempt(input, response, idempotencyKey);
+    }
     return response;
   }
 
   const refreshed = await refreshAccessToken();
   if (!refreshed) {
+    if (idempotencyKey) {
+      recordIdempotencyAttempt(input, response, idempotencyKey);
+    }
     return response;
   }
 
   const retryRequest = SafeRequest(originalClone);
   retryRequest.headers.set("Authorization", `Bearer ${refreshed.access_token}`);
-  return globalThis.fetch(retryRequest);
+  const retryResponse = await globalThis.fetch(retryRequest);
+  if (idempotencyKey) {
+    recordIdempotencyAttempt(retryRequest, retryResponse, idempotencyKey);
+  }
+  return retryResponse;
 }
 
 export const apiClient = createClient<paths>({
