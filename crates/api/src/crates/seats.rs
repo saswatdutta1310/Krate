@@ -411,7 +411,19 @@ pub async fn join_crate(
         .await
         .map_err(|_| ApiError::internal("failed to read seat status"))?;
 
-    let can_accept = crate_state_str == "OPEN" && within_grace && seat_status == "ACTIVE";
+    let domain_state = match crate_state_str.as_str() {
+        "OPEN" => CrateState::Open,
+        "LOCKED" => CrateState::Locked,
+        "EXPIRED" => CrateState::Expired,
+        "CANCELLED" => CrateState::Cancelled,
+        "CAPTURING" => CrateState::Capturing,
+        "COMPLETED" => CrateState::Completed,
+        "UNWINDING" => CrateState::Unwinding,
+        "FAILED" => CrateState::Failed,
+        _ => CrateState::Failed,
+    };
+    let can_accept =
+        !domain_state.should_void_late_authorization(within_grace) && seat_status == "ACTIVE";
 
     if !can_accept {
         if seat_status == "ACTIVE" {

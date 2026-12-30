@@ -892,10 +892,107 @@ pub async fn unwind_failed_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErro
     Ok(failed_crate_ids)
 }
 
+pub async fn void_late_authorizations(state: &AppState) -> Result<u64, ApiError> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin late auth void tx"))?;
+
+    let rows = sqlx::query(
+        "SELECT p.id AS payment_id, p.psp_payment_id, cs.id AS seat_id, cs.status AS seat_status
+         FROM payments p
+         JOIN orders o ON o.id = p.order_id
+         JOIN crate_seats cs ON cs.id = o.seat_id
+         JOIN crates c ON c.id = cs.crate_id
+         WHERE p.demo_id IS NULL
+           AND p.state = 'AUTHORIZED'
+           AND p.psp_payment_id IS NOT NULL
+           AND (
+               cs.status IN ('DROPPED', 'LEFT')
+               OR c.state IN ('EXPIRED', 'CANCELLED', 'FAILED')
+           )
+         FOR UPDATE OF p SKIP LOCKED",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to query late authorizations"))?;
+
+    let mut to_void = Vec::with_capacity(rows.len());
+    for row in rows {
+        let payment_id: Uuid = row
+            .try_get("payment_id")
+            .map_err(|_| ApiError::internal("invalid late auth row"))?;
+        let psp_payment_id: String = row
+            .try_get("psp_payment_id")
+            .map_err(|_| ApiError::internal("invalid late auth row"))?;
+        let seat_id: Uuid = row
+            .try_get("seat_id")
+            .map_err(|_| ApiError::internal("invalid late auth row"))?;
+        let seat_status: String = row
+            .try_get("seat_status")
+            .map_err(|_| ApiError::internal("invalid late auth row"))?;
+
+        if seat_status == "ACTIVE" {
+            sqlx::query(
+                "UPDATE crate_seats
+                 SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
+                 WHERE id = $1",
+            )
+            .bind(seat_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to drop late seat"))?;
+
+            release_reserved_key(&mut tx, seat_id, &format!("late-auth:{payment_id}")).await?;
+        }
+
+        sqlx::query(
+            "UPDATE payments SET state = 'VOIDING', updated_at = clock_timestamp() WHERE id = $1",
+        )
+        .bind(payment_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to mark late auth voiding"))?;
+
+        to_void.push((payment_id, psp_payment_id));
+    }
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit late auth void prep"))?;
+
+    let mut voided = 0u64;
+    for (pid, psp_id) in to_void {
+        let res = state
+            .psp
+            .void(VoidRequest {
+                psp_payment_id: psp_id,
+                idempotency_key: format!("void:{pid}"),
+            })
+            .await;
+        let next = if res.is_ok() {
+            voided += 1;
+            "VOIDED"
+        } else {
+            "UNKNOWN"
+        };
+        sqlx::query("UPDATE payments SET state = $2, updated_at = clock_timestamp() WHERE id = $1")
+            .bind(pid)
+            .bind(next)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| ApiError::internal("failed to finalize late auth void"))?;
+    }
+
+    Ok(voided)
+}
+
 pub async fn run_deadline_and_capture_tick(state: &AppState) -> Result<(), ApiError> {
     lock_filled_and_due_crates(&state.pool).await?;
     expire_unfilled_crates(state).await?;
     capture_locked_crates(state).await?;
     unwind_failed_crates(state).await?;
+    void_late_authorizations(state).await?;
     Ok(())
 }
