@@ -18,7 +18,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let _ = authorize_request_amount(&sample);
 
     let addr = config.api_addr;
-    let state = AppState::new(pool, config);
+    let state = AppState::new(pool.clone(), config);
+    let bg_pool = pool;
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+        loop {
+            interval.tick().await;
+            let _ = api::crates::expire_abandoned_holds(
+                &bg_pool,
+                i64::try_from(domain::crate_sm::IN_FLIGHT_GRACE_SECONDS).unwrap_or(60),
+            )
+            .await;
+        }
+    });
     let app = api::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -660,3 +660,140 @@ async fn leave_seat_and_cancel_crate_void_holds_and_release_keys() {
     .expect("count");
     assert_eq!(voided_payments, 2);
 }
+
+#[tokio::test]
+async fn abandoned_seat_holds_expire_and_free_seat_and_key() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let app = build_router(state);
+    let (host_id, host_jwt) = register_user(&app, "exp-host").await;
+    let (buyer1_id, _) = register_user(&app, "exp-b1").await;
+    let (_, buyer2_jwt) = register_user(&app, "exp-b2").await;
+
+    let product_id = seed_product_with_tiers(&pool, host_id, &[(1, 3000)], 1).await;
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("exp-create-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "product_id": product_id,
+                        "min_seats": 1,
+                        "max_seats": 1,
+                        "duration_hours": 24
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let crate_id =
+        Uuid::parse_str(body_json(create_resp).await["id"].as_str().expect("id")).expect("uuid");
+
+    // Simulate an abandoned AUTHORIZING hold from 120 seconds ago.
+    let seat_id = Uuid::new_v4();
+    let order_id = Uuid::new_v4();
+    let payment_id = Uuid::new_v4();
+    let key_id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM license_keys WHERE product_id = $1 AND state = 'AVAILABLE' LIMIT 1",
+    )
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await
+    .expect("key");
+
+    sqlx::query(
+        "INSERT INTO crate_seats (id, demo_id, crate_id, user_id, status, joined_at)
+         VALUES ($1, NULL, $2, $3, 'ACTIVE', clock_timestamp() - INTERVAL '120 seconds')",
+    )
+    .bind(seat_id)
+    .bind(crate_id)
+    .bind(buyer1_id)
+    .execute(&pool)
+    .await
+    .expect("insert seat");
+
+    sqlx::query("UPDATE license_keys SET state = 'RESERVED', reserved_seat_id = $2 WHERE id = $1")
+        .bind(key_id)
+        .bind(seat_id)
+        .execute(&pool)
+        .await
+        .expect("reserve key");
+
+    sqlx::query("UPDATE crate_seats SET license_key_id = $2 WHERE id = $1")
+        .bind(seat_id)
+        .bind(key_id)
+        .execute(&pool)
+        .await
+        .expect("link key");
+
+    sqlx::query(
+        "INSERT INTO orders (id, demo_id, crate_id, seat_id, user_id, authorized_amount, currency)
+         VALUES ($1, NULL, $2, $3, $4, 3000, 'USD')",
+    )
+    .bind(order_id)
+    .bind(crate_id)
+    .bind(seat_id)
+    .bind(buyer1_id)
+    .execute(&pool)
+    .await
+    .expect("insert order");
+
+    sqlx::query(
+        "INSERT INTO payments (
+            id, demo_id, order_id, state, authorized_amount, currency, outbound_idempotency_key
+         )
+         VALUES ($1, NULL, $2, 'AUTHORIZING', 3000, 'USD', $3)",
+    )
+    .bind(payment_id)
+    .bind(order_id)
+    .bind(format!("authorize:{payment_id}"))
+    .execute(&pool)
+    .await
+    .expect("insert payment");
+
+    let released = api::crates::expire_abandoned_holds(&pool, 60)
+        .await
+        .expect("expire");
+    assert!(released >= 1);
+
+    let seat_status: String = sqlx::query_scalar("SELECT status FROM crate_seats WHERE id = $1")
+        .bind(seat_id)
+        .fetch_one(&pool)
+        .await
+        .expect("seat status");
+    assert_eq!(seat_status, "DROPPED");
+
+    let payment_state: String = sqlx::query_scalar("SELECT state FROM payments WHERE id = $1")
+        .bind(payment_id)
+        .fetch_one(&pool)
+        .await
+        .expect("payment state");
+    assert_eq!(payment_state, "FAILED");
+
+    // Buyer 2 can now claim that freed last seat and key.
+    let join_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/join"))
+                .header(AUTHORIZATION, format!("Bearer {buyer2_jwt}"))
+                .header("idempotency-key", format!("exp-j2-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(join_resp.status(), StatusCode::CREATED);
+}

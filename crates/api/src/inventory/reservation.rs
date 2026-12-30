@@ -141,7 +141,8 @@ pub async fn expire_stale_reservations(pool: &PgPool, ttl_seconds: i64) -> Resul
         .map_err(|_| ApiError::internal("failed to begin expiry tx"))?;
 
     let stale_rows = sqlx::query(
-        "SELECT lk.id AS key_id, lk.product_id, lk.reserved_seat_id AS seat_id
+        "SELECT lk.id AS key_id, lk.product_id, lk.reserved_seat_id AS seat_id,
+                cs.crate_id, p.id AS payment_id, p.state AS payment_state
          FROM license_keys lk
          JOIN crate_seats cs ON cs.id = lk.reserved_seat_id
          LEFT JOIN orders o ON o.seat_id = cs.id
@@ -167,6 +168,15 @@ pub async fn expire_stale_reservations(pool: &PgPool, ttl_seconds: i64) -> Resul
         let seat_id: Uuid = row
             .try_get("seat_id")
             .map_err(|_| ApiError::internal("invalid stale row"))?;
+        let crate_id: Uuid = row
+            .try_get("crate_id")
+            .map_err(|_| ApiError::internal("invalid stale row"))?;
+        let payment_id: Option<Uuid> = row
+            .try_get("payment_id")
+            .map_err(|_| ApiError::internal("invalid stale row"))?;
+        let payment_state: Option<String> = row
+            .try_get("payment_state")
+            .map_err(|_| ApiError::internal("invalid stale row"))?;
 
         sqlx::query(
             "UPDATE license_keys
@@ -180,13 +190,29 @@ pub async fn expire_stale_reservations(pool: &PgPool, ttl_seconds: i64) -> Resul
 
         sqlx::query(
             "UPDATE crate_seats
-             SET status = 'DROPPED', left_at = clock_timestamp()
+             SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
              WHERE id = $1 AND status = 'ACTIVE'",
         )
         .bind(seat_id)
         .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::internal("failed to drop stale seat"))?;
+
+        if let (Some(pid), Some("AUTHORIZING")) = (payment_id, payment_state.as_deref()) {
+            sqlx::query(
+                "UPDATE payments SET state = 'FAILED', updated_at = clock_timestamp() WHERE id = $1",
+            )
+            .bind(pid)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to mark abandoned payment failed"))?;
+        }
+
+        sqlx::query("UPDATE crates SET version = version + 1 WHERE id = $1")
+            .bind(crate_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to bump crate version"))?;
 
         sqlx::query(
             "INSERT INTO inventory_ledger (demo_id, product_id, license_key_id, delta, reason, reference_id)
