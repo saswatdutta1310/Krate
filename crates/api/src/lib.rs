@@ -32,7 +32,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/auth/logout", post(auth::logout))
         .route("/api/v1/auth/csrf", get(auth::csrf))
         .route("/api/v1/auth/me", get(auth::me))
-        .layer(from_fn_with_state(state.clone(), auth_rate_limit_middleware));
+        .layer(from_fn_with_state(
+            state.clone(),
+            auth_rate_limit_middleware,
+        ));
 
     Router::new()
         .route("/health", get(health))

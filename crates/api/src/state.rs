@@ -14,10 +14,8 @@ pub struct AppState {
 
 impl AppState {
     pub fn new(pool: PgPool, config: Config) -> Self {
-        let auth_rate_limiter = RateLimiter::new(
-            config.auth_rate_limit_per_minute,
-            Duration::from_secs(60),
-        );
+        let auth_rate_limiter =
+            RateLimiter::new(config.auth_rate_limit_per_minute, Duration::from_secs(60));
         Self {
             pool,
             config,
