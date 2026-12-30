@@ -39,6 +39,7 @@ paths:
     post:
       tags: [Auth]
       summary: Register a new user account
+      security: []
       requestBody:
         required: true
         content:
@@ -83,6 +84,7 @@ paths:
     post:
       tags: [Auth]
       summary: Authenticate with email and password
+      security: []
       requestBody:
         required: true
         content:
@@ -174,6 +176,7 @@ paths:
     get:
       tags: [Auth]
       summary: Obtain a CSRF token for cookie-authenticated routes
+      security: []
       responses:
         '200':
           description: Active CSRF token
@@ -209,6 +212,7 @@ paths:
     get:
       tags: [Catalog]
       summary: List published products with cursor pagination
+      security: []
       parameters:
         - $ref: '#/components/parameters/CursorParam'
         - $ref: '#/components/parameters/LimitParam'
@@ -271,6 +275,7 @@ paths:
     get:
       tags: [Catalog]
       summary: Get a published product and its active immutable price version
+      security: []
       parameters:
         - name: productId
           in: path
@@ -325,6 +330,7 @@ paths:
     get:
       tags: [Search]
       summary: Search published products by keyword or category
+      security: []
       parameters:
         - name: q
           in: query
@@ -884,6 +890,7 @@ paths:
     get:
       tags: [Crates]
       summary: Preview a crate using its 6-character Crockford base32 code
+      security: []
       parameters:
         - name: code
           in: path
@@ -1262,6 +1269,7 @@ paths:
     post:
       tags: [Checkout]
       summary: Receive signed, deduplicated PSP webhook events
+      security: []
       parameters:
         - name: X-PSP-Signature
           in: header
@@ -1383,11 +1391,11 @@ paths:
           example: '7'
       responses:
         '200':
-          description: Server-Sent Events stream carrying crate versioned payloads
+          description: Server-Sent Events stream carrying CrateEventPayload JSON in data
           content:
             text/event-stream:
               schema:
-                $ref: '#/components/schemas/CrateEventPayload'
+                type: string
               example: |
                 id: 8
                 event: crate.updated
@@ -1403,6 +1411,7 @@ paths:
     post:
       tags: [Demo]
       summary: Create a scoped demo session (demo_id) with seeded data
+      security: []
       responses:
         '201':
           description: Scoped demo session created
@@ -1419,6 +1428,7 @@ paths:
     post:
       tags: [Demo]
       summary: Reset rows scoped to a demo session
+      security: []
       parameters:
         - name: demoId
           in: path
@@ -1687,8 +1697,10 @@ components:
           type: integer
           minimum: 1
         active_price_version:
-          $ref: '#/components/schemas/PriceVersion'
+          type: object
           nullable: true
+          allOf:
+            - $ref: '#/components/schemas/PriceVersion'
 
     ProductDetail:
       type: object
@@ -1731,8 +1743,10 @@ components:
           type: integer
           minimum: 0
         active_price_version:
-          $ref: '#/components/schemas/PriceVersion'
+          type: object
           nullable: true
+          allOf:
+            - $ref: '#/components/schemas/PriceVersion'
 
     ProductPage:
       type: object
@@ -2054,8 +2068,10 @@ components:
         authorized_amount:
           $ref: '#/components/schemas/Money'
         captured_amount:
-          $ref: '#/components/schemas/Money'
+          type: object
           nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Money'
         joined_at:
           type: string
           format: date-time
@@ -2133,8 +2149,10 @@ components:
         authorized_amount:
           $ref: '#/components/schemas/Money'
         final_amount:
-          $ref: '#/components/schemas/Money'
+          type: object
           nullable: true
+          allOf:
+            - $ref: '#/components/schemas/Money'
         payment_state:
           $ref: '#/components/schemas/PaymentState'
         created_at:

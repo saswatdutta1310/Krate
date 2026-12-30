@@ -32,3 +32,16 @@ jobs:
 
       - name: Run tests
         run: cargo test --workspace
+
+  openapi:
+    name: Validate OpenAPI contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Lint OpenAPI specification
+        run: npx --yes @redocly/cli@1.25.1 lint api/openapi.yaml
