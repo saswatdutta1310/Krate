@@ -5,6 +5,7 @@ pub mod config;
 pub mod error;
 pub mod idempotency;
 pub mod inventory;
+pub mod licenses;
 pub mod middleware;
 pub mod rate_limit;
 pub mod state;
@@ -89,6 +90,12 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/checkout/webhooks/psp",
             post(checkout::webhooks::psp_webhook),
+        )
+        .route("/api/v1/licenses", get(licenses::list_owned_licenses))
+        .route("/api/v1/licenses/verify", get(licenses::verify_license))
+        .route(
+            "/api/v1/licenses/{licenseId}",
+            get(licenses::get_owned_license),
         )
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))
