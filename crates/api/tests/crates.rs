@@ -517,3 +517,146 @@ async fn declined_payment_releases_reserved_key_and_drops_seat() {
         .expect("resp");
     assert_eq!(retry_resp.status(), StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn leave_seat_and_cancel_crate_void_holds_and_release_keys() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let app = build_router(state);
+    let (host_id, host_jwt) = register_user(&app, "lc-host").await;
+    let (_, b1_jwt) = register_user(&app, "lc-b1").await;
+    let (_, b2_jwt) = register_user(&app, "lc-b2").await;
+
+    let product_id = seed_product_with_tiers(&pool, host_id, &[(1, 4000)], 2).await;
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("lc-create-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "product_id": product_id,
+                        "min_seats": 1,
+                        "max_seats": 3,
+                        "duration_hours": 24
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    let crate_id = body_json(create_resp).await["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Buyer 1 and Buyer 2 join.
+    for (i, jwt) in [&b1_jwt, &b2_jwt].iter().enumerate() {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/crates/{crate_id}/join"))
+                    .header(AUTHORIZATION, format!("Bearer {jwt}"))
+                    .header("idempotency-key", format!("lc-j{i}-{}", Uuid::new_v4()))
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                    ))
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(resp.status(), StatusCode::CREATED);
+    }
+
+    // Buyer 1 leaves -> 200, authorized_seats drops to 1, 1 key released back to AVAILABLE.
+    let leave_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/crates/{crate_id}/seats/me"))
+                .header(AUTHORIZATION, format!("Bearer {b1_jwt}"))
+                .header("idempotency-key", format!("lc-leave-{}", Uuid::new_v4()))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(leave_resp.status(), StatusCode::OK);
+    let leave_body = body_json(leave_resp).await;
+    assert_eq!(leave_body["authorized_seats"], 1);
+
+    let avail_after_leave: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM license_keys WHERE product_id = $1 AND state = 'AVAILABLE'",
+    )
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(avail_after_leave, 1);
+
+    // Non-host cannot cancel -> 403.
+    let non_host_cancel = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/cancel"))
+                .header(AUTHORIZATION, format!("Bearer {b2_jwt}"))
+                .header("idempotency-key", format!("lc-badc-{}", Uuid::new_v4()))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(non_host_cancel.status(), StatusCode::FORBIDDEN);
+
+    // Host cancels -> 200, state = CANCELLED, Buyer 2's payment VOIDED, all 2 keys AVAILABLE.
+    let cancel_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/cancel"))
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("lc-cancel-{}", Uuid::new_v4()))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(cancel_resp.status(), StatusCode::OK);
+    let cancel_body = body_json(cancel_resp).await;
+    assert_eq!(cancel_body["state"], "CANCELLED");
+    assert_eq!(cancel_body["authorized_seats"], 0);
+
+    let avail_after_cancel: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM license_keys WHERE product_id = $1 AND state = 'AVAILABLE'",
+    )
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(avail_after_cancel, 2);
+
+    let voided_payments: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint
+         FROM payments p
+         JOIN orders o ON o.id = p.order_id
+         WHERE o.crate_id = $1 AND p.state = 'VOIDED'",
+    )
+    .bind(Uuid::parse_str(&crate_id).expect("uuid"))
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(voided_payments, 2);
+}

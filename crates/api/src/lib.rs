@@ -96,6 +96,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/crates/{crateId}/join",
             post(crates::seats::join_crate),
         )
+        .route(
+            "/api/v1/crates/{crateId}/cancel",
+            post(crates::seats::cancel_crate),
+        )
+        .route(
+            "/api/v1/crates/{crateId}/seats/me",
+            axum::routing::delete(crates::seats::leave_seat),
+        )
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(
             "/api/v1/checkout/orders/{orderId}",

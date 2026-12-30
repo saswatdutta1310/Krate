@@ -19,7 +19,9 @@ use crate::inventory::reservation::{release_reserved_key, reserve_available_key}
 use crate::state::AppState;
 
 use super::dto::{CrateSeatDto, JoinCrateRequest, JoinCrateResponseDto};
-use super::{build_price_schedule, load_crate_seats, load_crate_summary, load_crate_tiers};
+use super::{
+    build_price_schedule, load_crate_detail, load_crate_seats, load_crate_summary, load_crate_tiers,
+};
 
 pub(crate) struct ClaimedSeat {
     pub seat_id: Uuid,
@@ -539,4 +541,342 @@ pub async fn join_crate(
         .map_err(|_| ApiError::internal("failed to commit seat authorization"))?;
 
     Ok((StatusCode::CREATED, Json(payload)).into_response())
+}
+
+pub async fn leave_seat(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(crate_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let idem_key = require_idempotency_key(&headers)?;
+    let request_hash = hash_request_body(b"");
+
+    let mut tx1 = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin leave tx"))?;
+
+    if let IdempotencyOutcome::Replay { status, body } =
+        begin_idempotent(&mut tx1, auth_user.id, &idem_key, &request_hash).await?
+    {
+        return Ok((status, Json(body)).into_response());
+    }
+
+    let crate_state: Option<String> =
+        sqlx::query_scalar("SELECT state FROM crates WHERE id = $1 AND demo_id IS NULL FOR UPDATE")
+            .bind(crate_id)
+            .fetch_optional(&mut *tx1)
+            .await
+            .map_err(|_| ApiError::internal("failed to lock crate"))?;
+
+    let Some(crate_state) = crate_state else {
+        return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
+    };
+    if crate_state != "OPEN" {
+        return Err(ApiError::conflict(
+            "CRATE_NOT_OPEN",
+            "Cannot leave a seat once the crate is no longer OPEN.",
+        ));
+    }
+
+    let seat_row = sqlx::query(
+        "SELECT cs.id AS seat_id, p.id AS payment_id, p.state AS payment_state, p.psp_payment_id
+         FROM crate_seats cs
+         JOIN orders o ON o.seat_id = cs.id
+         JOIN payments p ON p.order_id = o.id
+         WHERE cs.crate_id = $1 AND cs.user_id = $2 AND cs.status = 'ACTIVE'
+         FOR UPDATE OF cs",
+    )
+    .bind(crate_id)
+    .bind(auth_user.id)
+    .fetch_optional(&mut *tx1)
+    .await
+    .map_err(|_| ApiError::internal("failed to load active seat"))?;
+
+    let Some(seat_row) = seat_row else {
+        return Err(ApiError::not_found(
+            "SEAT_NOT_FOUND",
+            "No active seat found for this user in the crate.",
+        ));
+    };
+
+    let seat_id: Uuid = seat_row
+        .try_get("seat_id")
+        .map_err(|_| ApiError::internal("invalid seat row"))?;
+    let payment_id: Uuid = seat_row
+        .try_get("payment_id")
+        .map_err(|_| ApiError::internal("invalid seat row"))?;
+    let payment_state: String = seat_row
+        .try_get("payment_state")
+        .map_err(|_| ApiError::internal("invalid seat row"))?;
+    let psp_payment_id: Option<String> = seat_row
+        .try_get("psp_payment_id")
+        .map_err(|_| ApiError::internal("invalid seat row"))?;
+
+    sqlx::query(
+        "UPDATE crate_seats
+         SET status = 'LEFT', license_key_id = NULL, left_at = clock_timestamp()
+         WHERE id = $1",
+    )
+    .bind(seat_id)
+    .execute(&mut *tx1)
+    .await
+    .map_err(|_| ApiError::internal("failed to mark seat left"))?;
+
+    release_reserved_key(&mut tx1, seat_id, &format!("leave:{seat_id}")).await?;
+
+    let mut needs_psp_void = None;
+    if payment_state == "AUTHORIZED" {
+        sqlx::query(
+            "UPDATE payments SET state = 'VOIDING', updated_at = clock_timestamp() WHERE id = $1",
+        )
+        .bind(payment_id)
+        .execute(&mut *tx1)
+        .await
+        .map_err(|_| ApiError::internal("failed to mark payment voiding"))?;
+        if let Some(psp_id) = psp_payment_id {
+            needs_psp_void = Some((payment_id, psp_id));
+        }
+    } else if payment_state == "AUTHORIZING" {
+        sqlx::query(
+            "UPDATE payments SET state = 'VOIDED', updated_at = clock_timestamp() WHERE id = $1",
+        )
+        .bind(payment_id)
+        .execute(&mut *tx1)
+        .await
+        .map_err(|_| ApiError::internal("failed to mark payment voided"))?;
+    }
+
+    sqlx::query("UPDATE crates SET version = version + 1 WHERE id = $1")
+        .bind(crate_id)
+        .execute(&mut *tx1)
+        .await
+        .map_err(|_| ApiError::internal("failed to bump crate version"))?;
+
+    tx1.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit leave tx"))?;
+
+    let void_result = if let Some((pid, psp_id)) = needs_psp_void {
+        let res = state
+            .psp
+            .void(VoidRequest {
+                psp_payment_id: psp_id,
+                idempotency_key: format!("void:{pid}"),
+            })
+            .await;
+        Some((pid, res.is_ok()))
+    } else {
+        None
+    };
+
+    let mut tx2 = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin leave finalize tx"))?;
+
+    if let Some((pid, ok)) = void_result {
+        let next = if ok { "VOIDED" } else { "UNKNOWN" };
+        sqlx::query("UPDATE payments SET state = $2, updated_at = clock_timestamp() WHERE id = $1")
+            .bind(pid)
+            .bind(next)
+            .execute(&mut *tx2)
+            .await
+            .map_err(|_| ApiError::internal("failed to finalize voided payment"))?;
+    }
+
+    let summary = load_crate_summary(&mut tx2, crate_id).await?;
+    let payload =
+        complete_idempotent(&mut tx2, auth_user.id, &idem_key, StatusCode::OK, &summary).await?;
+
+    tx2.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit leave finalize tx"))?;
+
+    Ok((StatusCode::OK, Json(payload)).into_response())
+}
+
+pub async fn cancel_crate(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(crate_id): Path<Uuid>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let idem_key = require_idempotency_key(&headers)?;
+    let request_hash = hash_request_body(b"");
+
+    let mut tx1 = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin cancel tx"))?;
+
+    if let IdempotencyOutcome::Replay { status, body } =
+        begin_idempotent(&mut tx1, auth_user.id, &idem_key, &request_hash).await?
+    {
+        return Ok((status, Json(body)).into_response());
+    }
+
+    let crate_row = sqlx::query(
+        "SELECT host_id, state
+         FROM crates
+         WHERE id = $1 AND demo_id IS NULL
+         FOR UPDATE",
+    )
+    .bind(crate_id)
+    .fetch_optional(&mut *tx1)
+    .await
+    .map_err(|_| ApiError::internal("failed to lock crate"))?;
+
+    let Some(crate_row) = crate_row else {
+        return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
+    };
+
+    let host_id: Uuid = crate_row
+        .try_get("host_id")
+        .map_err(|_| ApiError::internal("invalid crate row"))?;
+    let crate_state_str: String = crate_row
+        .try_get("state")
+        .map_err(|_| ApiError::internal("invalid crate row"))?;
+
+    if host_id != auth_user.id {
+        return Err(ApiError::forbidden(
+            "FORBIDDEN",
+            "Only the crate host can cancel this crate.",
+        ));
+    }
+
+    let current_state = match crate_state_str.as_str() {
+        "OPEN" => CrateState::Open,
+        "LOCKED" => CrateState::Locked,
+        "EXPIRED" => CrateState::Expired,
+        "CANCELLED" => CrateState::Cancelled,
+        "CAPTURING" => CrateState::Capturing,
+        "COMPLETED" => CrateState::Completed,
+        "UNWINDING" => CrateState::Unwinding,
+        "FAILED" => CrateState::Failed,
+        _ => return Err(ApiError::internal("unknown crate state")),
+    };
+
+    current_state
+        .transition(CrateEvent::HostCancelled)
+        .map_err(|_| {
+            ApiError::conflict(
+                "CRATE_NOT_OPEN",
+                "Only an OPEN crate can be cancelled by its host.",
+            )
+        })?;
+
+    sqlx::query("UPDATE crates SET state = 'CANCELLED', version = version + 1 WHERE id = $1")
+        .bind(crate_id)
+        .execute(&mut *tx1)
+        .await
+        .map_err(|_| ApiError::internal("failed to cancel crate"))?;
+
+    let seat_rows = sqlx::query(
+        "SELECT cs.id AS seat_id, p.id AS payment_id, p.state AS payment_state, p.psp_payment_id
+         FROM crate_seats cs
+         JOIN orders o ON o.seat_id = cs.id
+         JOIN payments p ON p.order_id = o.id
+         WHERE cs.crate_id = $1 AND cs.status = 'ACTIVE'
+         FOR UPDATE OF cs",
+    )
+    .bind(crate_id)
+    .fetch_all(&mut *tx1)
+    .await
+    .map_err(|_| ApiError::internal("failed to load active seats for cancel"))?;
+
+    let mut to_void = Vec::new();
+    for row in seat_rows {
+        let seat_id: Uuid = row
+            .try_get("seat_id")
+            .map_err(|_| ApiError::internal("invalid seat row"))?;
+        let payment_id: Uuid = row
+            .try_get("payment_id")
+            .map_err(|_| ApiError::internal("invalid seat row"))?;
+        let payment_state: String = row
+            .try_get("payment_state")
+            .map_err(|_| ApiError::internal("invalid seat row"))?;
+        let psp_payment_id: Option<String> = row
+            .try_get("psp_payment_id")
+            .map_err(|_| ApiError::internal("invalid seat row"))?;
+
+        sqlx::query(
+            "UPDATE crate_seats
+             SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
+             WHERE id = $1",
+        )
+        .bind(seat_id)
+        .execute(&mut *tx1)
+        .await
+        .map_err(|_| ApiError::internal("failed to drop seat on cancel"))?;
+
+        release_reserved_key(&mut tx1, seat_id, &format!("cancel:{crate_id}")).await?;
+
+        if payment_state == "AUTHORIZED" {
+            sqlx::query(
+                "UPDATE payments SET state = 'VOIDING', updated_at = clock_timestamp() WHERE id = $1",
+            )
+            .bind(payment_id)
+            .execute(&mut *tx1)
+            .await
+            .map_err(|_| ApiError::internal("failed to mark payment voiding"))?;
+            if let Some(psp_id) = psp_payment_id {
+                to_void.push((payment_id, psp_id));
+            }
+        } else if payment_state == "AUTHORIZING" {
+            sqlx::query(
+                "UPDATE payments SET state = 'VOIDED', updated_at = clock_timestamp() WHERE id = $1",
+            )
+            .bind(payment_id)
+            .execute(&mut *tx1)
+            .await
+            .map_err(|_| ApiError::internal("failed to mark payment voided"))?;
+        }
+    }
+
+    tx1.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit cancel tx"))?;
+
+    let mut void_results = Vec::with_capacity(to_void.len());
+    for (pid, psp_id) in to_void {
+        let res = state
+            .psp
+            .void(VoidRequest {
+                psp_payment_id: psp_id,
+                idempotency_key: format!("void:{pid}"),
+            })
+            .await;
+        void_results.push((pid, res.is_ok()));
+    }
+
+    let mut tx2 = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin cancel finalize tx"))?;
+
+    for (pid, ok) in void_results {
+        let next = if ok { "VOIDED" } else { "UNKNOWN" };
+        sqlx::query("UPDATE payments SET state = $2, updated_at = clock_timestamp() WHERE id = $1")
+            .bind(pid)
+            .bind(next)
+            .execute(&mut *tx2)
+            .await
+            .map_err(|_| ApiError::internal("failed to finalize voided payment"))?;
+    }
+
+    let detail = load_crate_detail(&mut tx2, crate_id).await?;
+    let payload =
+        complete_idempotent(&mut tx2, auth_user.id, &idem_key, StatusCode::OK, &detail).await?;
+
+    tx2.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit cancel finalize tx"))?;
+
+    Ok((StatusCode::OK, Json(payload)).into_response())
 }
