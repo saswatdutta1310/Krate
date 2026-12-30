@@ -205,6 +205,561 @@ paths:
         '401':
           $ref: '#/components/responses/Unauthorized'
 
+  /catalog/products:
+    get:
+      tags: [Catalog]
+      summary: List published products with cursor pagination
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+          example: cli-tools
+        - name: vendor_id
+          in: query
+          required: false
+          schema:
+            type: string
+          example: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+      responses:
+        '200':
+          description: Paginated list of published products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+              example:
+                items:
+                  - id: prd_01JX8100000000000000000001
+                    vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                    vendor_name: ForgeWorks
+                    slug: forge-profiler-pro
+                    name: Forge Profiler Pro
+                    summary: Low-overhead sampling profiler for Rust and Go binaries.
+                    category: cli-tools
+                    state: published
+                    version: 3
+                    active_price_version:
+                      id: pvr_01JX8100000000000000000010
+                      version: 2
+                      state: published
+                      published_at: '2026-12-20T10:00:00Z'
+                      tiers:
+                        - id: ptr_01JX8100000000000000000101
+                          min_qty: 1
+                          unit_price:
+                            amount: 4900
+                            currency: USD
+                        - id: ptr_01JX8100000000000000000102
+                          min_qty: 5
+                          unit_price:
+                            amount: 3900
+                            currency: USD
+                        - id: ptr_01JX8100000000000000000103
+                          min_qty: 15
+                          unit_price:
+                            amount: 2900
+                            currency: USD
+                page:
+                  next_cursor: cur_prd_01JX8100000000000000000001
+                  has_more: false
+
+  /catalog/products/{productId}:
+    get:
+      tags: [Catalog]
+      summary: Get a published product and its active immutable price version
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000001
+      responses:
+        '200':
+          description: Product detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+              example:
+                id: prd_01JX8100000000000000000001
+                vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                vendor_name: ForgeWorks
+                slug: forge-profiler-pro
+                name: Forge Profiler Pro
+                summary: Low-overhead sampling profiler for Rust and Go binaries.
+                description: Individual annual license key for Forge Profiler Pro CLI and flamegraph UI.
+                category: cli-tools
+                state: published
+                version: 3
+                available_keys: 42
+                active_price_version:
+                  id: pvr_01JX8100000000000000000010
+                  version: 2
+                  state: published
+                  published_at: '2026-12-20T10:00:00Z'
+                  tiers:
+                    - id: ptr_01JX8100000000000000000101
+                      min_qty: 1
+                      unit_price:
+                        amount: 4900
+                        currency: USD
+                    - id: ptr_01JX8100000000000000000102
+                      min_qty: 5
+                      unit_price:
+                        amount: 3900
+                        currency: USD
+                    - id: ptr_01JX8100000000000000000103
+                      min_qty: 15
+                      unit_price:
+                        amount: 2900
+                        currency: USD
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /search:
+    get:
+      tags: [Search]
+      summary: Search published products by keyword or category
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+          example: profiler
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+          example: cli-tools
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Matching published products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+              example:
+                items:
+                  - id: prd_01JX8100000000000000000001
+                    vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                    vendor_name: ForgeWorks
+                    slug: forge-profiler-pro
+                    name: Forge Profiler Pro
+                    summary: Low-overhead sampling profiler for Rust and Go binaries.
+                    category: cli-tools
+                    state: published
+                    version: 3
+                    active_price_version:
+                      id: pvr_01JX8100000000000000000010
+                      version: 2
+                      state: published
+                      published_at: '2026-12-20T10:00:00Z'
+                      tiers:
+                        - id: ptr_01JX8100000000000000000101
+                          min_qty: 1
+                          unit_price:
+                            amount: 4900
+                            currency: USD
+                page:
+                  next_cursor: null
+                  has_more: false
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products:
+    get:
+      tags: [Vendor]
+      summary: List products owned by the authenticated vendor
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of vendor products
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductPage'
+              example:
+                items:
+                  - id: prd_01JX8100000000000000000002
+                    vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                    vendor_name: ForgeWorks
+                    slug: forge-trace-studio
+                    name: Forge Trace Studio
+                    summary: Distributed trace viewer for local development.
+                    category: observability
+                    state: draft
+                    version: 1
+                    active_price_version:
+                      id: pvr_01JX8100000000000000000020
+                      version: 1
+                      state: draft
+                      published_at: null
+                      tiers:
+                        - id: ptr_01JX8100000000000000000201
+                          min_qty: 2
+                          unit_price:
+                            amount: 3500
+                            currency: USD
+                page:
+                  next_cursor: null
+                  has_more: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Vendor]
+      summary: Create a draft product
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateProductRequest'
+            example:
+              slug: forge-trace-studio
+              name: Forge Trace Studio
+              summary: Distributed trace viewer for local development.
+              description: Individual license key for Forge Trace Studio desktop client.
+              category: observability
+      responses:
+        '201':
+          description: Draft product created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+              example:
+                id: prd_01JX8100000000000000000002
+                vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                vendor_name: ForgeWorks
+                slug: forge-trace-studio
+                name: Forge Trace Studio
+                summary: Distributed trace viewer for local development.
+                description: Individual license key for Forge Trace Studio desktop client.
+                category: observability
+                state: draft
+                version: 1
+                available_keys: 0
+                active_price_version: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products/{productId}:
+    patch:
+      tags: [Vendor]
+      summary: Update a draft product
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProductRequest'
+            example:
+              name: Forge Trace Studio Pro
+              summary: Updated local trace viewer summary.
+      responses:
+        '200':
+          description: Updated product detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+              example:
+                id: prd_01JX8100000000000000000002
+                vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                vendor_name: ForgeWorks
+                slug: forge-trace-studio
+                name: Forge Trace Studio Pro
+                summary: Updated local trace viewer summary.
+                description: Individual license key for Forge Trace Studio desktop client.
+                category: observability
+                state: draft
+                version: 2
+                available_keys: 0
+                active_price_version: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products/{productId}/price-versions:
+    post:
+      tags: [Vendor]
+      summary: Create a new draft price version with descending volume tiers
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePriceVersionRequest'
+            example:
+              tiers:
+                - min_qty: 2
+                  unit_price:
+                    amount: 3500
+                    currency: USD
+                - min_qty: 10
+                  unit_price:
+                    amount: 2500
+                    currency: USD
+      responses:
+        '201':
+          description: Draft price version created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PriceVersion'
+              example:
+                id: pvr_01JX8100000000000000000020
+                version: 1
+                state: draft
+                published_at: null
+                tiers:
+                  - id: ptr_01JX8100000000000000000201
+                    min_qty: 2
+                    unit_price:
+                      amount: 3500
+                      currency: USD
+                  - id: ptr_01JX8100000000000000000202
+                    min_qty: 10
+                    unit_price:
+                      amount: 2500
+                      currency: USD
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products/{productId}/publish:
+    post:
+      tags: [Vendor]
+      summary: Publish a product and freeze its active price version
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+      responses:
+        '200':
+          description: Product and price version published
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDetail'
+              example:
+                id: prd_01JX8100000000000000000002
+                vendor_id: vnd_01JX7Z1A2B3C4D5E6F7G8H9J
+                vendor_name: ForgeWorks
+                slug: forge-trace-studio
+                name: Forge Trace Studio Pro
+                summary: Updated local trace viewer summary.
+                description: Individual license key for Forge Trace Studio desktop client.
+                category: observability
+                state: published
+                version: 3
+                available_keys: 25
+                active_price_version:
+                  id: pvr_01JX8100000000000000000020
+                  version: 1
+                  state: published
+                  published_at: '2026-12-30T08:50:00Z'
+                  tiers:
+                    - id: ptr_01JX8100000000000000000201
+                      min_qty: 2
+                      unit_price:
+                        amount: 3500
+                        currency: USD
+                    - id: ptr_01JX8100000000000000000202
+                      min_qty: 10
+                      unit_price:
+                        amount: 2500
+                        currency: USD
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products/{productId}/keys:
+    post:
+      tags: [Vendor]
+      summary: Upload individual license keys into product inventory
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadLicenseKeysRequest'
+            example:
+              keys:
+                - FORGE-9X2K-7M4P-1Q8R
+                - FORGE-3L6N-8V2W-5Z9T
+      responses:
+        '201':
+          description: License keys added and ledger appended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadLicenseKeysResponse'
+              example:
+                product_id: prd_01JX8100000000000000000002
+                added_count: 2
+                available_keys: 27
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+
+  /vendor/products/{productId}/inventory:
+    get:
+      tags: [Vendor]
+      summary: Get current license key inventory counts for a product
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+      responses:
+        '200':
+          description: Current inventory counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventorySummary'
+              example:
+                product_id: prd_01JX8100000000000000000002
+                available_keys: 27
+                reserved_keys: 4
+                issued_keys: 12
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /vendor/products/{productId}/inventory/ledger:
+    get:
+      tags: [Vendor]
+      summary: List append-only inventory ledger entries for a product
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: productId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: prd_01JX8100000000000000000002
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated append-only inventory ledger entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InventoryLedgerPage'
+              example:
+                items:
+                  - id: led_01JX8200000000000000000001
+                    product_id: prd_01JX8100000000000000000002
+                    delta: 2
+                    reason: VENDOR_UPLOAD
+                    reference_id: idem_01JX8B9C0D1E2F3G4H5J6K7L
+                    created_at: '2026-12-30T08:51:00Z'
+                page:
+                  next_cursor: null
+                  has_more: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -380,6 +935,263 @@ components:
       properties:
         csrf_token:
           type: string
+
+    ProductState:
+      type: string
+      enum: [draft, published]
+
+    PriceTier:
+      type: object
+      required: [id, min_qty, unit_price]
+      properties:
+        id:
+          type: string
+        min_qty:
+          type: integer
+          minimum: 1
+        unit_price:
+          $ref: '#/components/schemas/Money'
+
+    PriceVersion:
+      type: object
+      required: [id, version, state, published_at, tiers]
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        state:
+          $ref: '#/components/schemas/ProductState'
+        published_at:
+          type: string
+          format: date-time
+          nullable: true
+        tiers:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/PriceTier'
+
+    ProductSummary:
+      type: object
+      required:
+        - id
+        - vendor_id
+        - vendor_name
+        - slug
+        - name
+        - summary
+        - category
+        - state
+        - version
+        - active_price_version
+      properties:
+        id:
+          type: string
+        vendor_id:
+          type: string
+        vendor_name:
+          type: string
+        slug:
+          type: string
+        name:
+          type: string
+        summary:
+          type: string
+        category:
+          type: string
+        state:
+          $ref: '#/components/schemas/ProductState'
+        version:
+          type: integer
+          minimum: 1
+        active_price_version:
+          $ref: '#/components/schemas/PriceVersion'
+          nullable: true
+
+    ProductDetail:
+      type: object
+      required:
+        - id
+        - vendor_id
+        - vendor_name
+        - slug
+        - name
+        - summary
+        - description
+        - category
+        - state
+        - version
+        - available_keys
+        - active_price_version
+      properties:
+        id:
+          type: string
+        vendor_id:
+          type: string
+        vendor_name:
+          type: string
+        slug:
+          type: string
+        name:
+          type: string
+        summary:
+          type: string
+        description:
+          type: string
+        category:
+          type: string
+        state:
+          $ref: '#/components/schemas/ProductState'
+        version:
+          type: integer
+          minimum: 1
+        available_keys:
+          type: integer
+          minimum: 0
+        active_price_version:
+          $ref: '#/components/schemas/PriceVersion'
+          nullable: true
+
+    ProductPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductSummary'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+
+    CreateProductRequest:
+      type: object
+      required: [slug, name, summary, description, category]
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]+$'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 240
+        description:
+          type: string
+          minLength: 1
+        category:
+          type: string
+          minLength: 1
+
+    UpdateProductRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        summary:
+          type: string
+          minLength: 1
+          maxLength: 240
+        description:
+          type: string
+          minLength: 1
+        category:
+          type: string
+          minLength: 1
+
+    CreatePriceVersionRequest:
+      type: object
+      required: [tiers]
+      properties:
+        tiers:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [min_qty, unit_price]
+            properties:
+              min_qty:
+                type: integer
+                minimum: 1
+              unit_price:
+                $ref: '#/components/schemas/Money'
+
+    UploadLicenseKeysRequest:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 500
+          items:
+            type: string
+            minLength: 1
+
+    UploadLicenseKeysResponse:
+      type: object
+      required: [product_id, added_count, available_keys]
+      properties:
+        product_id:
+          type: string
+        added_count:
+          type: integer
+          minimum: 1
+        available_keys:
+          type: integer
+          minimum: 0
+
+    InventorySummary:
+      type: object
+      required: [product_id, available_keys, reserved_keys, issued_keys]
+      properties:
+        product_id:
+          type: string
+        available_keys:
+          type: integer
+          minimum: 0
+        reserved_keys:
+          type: integer
+          minimum: 0
+        issued_keys:
+          type: integer
+          minimum: 0
+
+    InventoryLedgerEntry:
+      type: object
+      required: [id, product_id, delta, reason, reference_id, created_at]
+      properties:
+        id:
+          type: string
+        product_id:
+          type: string
+        delta:
+          type: integer
+        reason:
+          type: string
+          enum: [VENDOR_UPLOAD, SEAT_RESERVED, SEAT_RELEASED, KEY_ISSUED]
+        reference_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    InventoryLedgerPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InventoryLedgerEntry'
+        page:
+          $ref: '#/components/schemas/PageInfo'
 
   responses:
     BadRequest:
