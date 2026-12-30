@@ -17,6 +17,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/catalog", label: "Catalog" },
   { to: "/join", label: "Join by code" },
   { to: "/orders", label: "Orders" },
+  { to: "/licenses", label: "Licenses" },
   { to: "/vendor", label: "Vendor" },
 ];
 

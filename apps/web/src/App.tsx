@@ -8,6 +8,7 @@ import { CrateDetailPage } from "@/pages/crate-detail-page";
 import { CratesPage } from "@/pages/crates-page";
 import { HostPage } from "@/pages/host-page";
 import { JoinPage } from "@/pages/join-page";
+import { LicensesPage } from "@/pages/licenses-page";
 import { LoginPage } from "@/pages/login-page";
 import { NotFoundPage } from "@/pages/not-found-page";
 import { OrderDetailPage } from "@/pages/order-detail-page";
@@ -17,6 +18,7 @@ import { RegisterPage } from "@/pages/register-page";
 import { SoloCheckoutPage } from "@/pages/solo-checkout-page";
 import { VendorConsolePage } from "@/pages/vendor-console-page";
 import { VendorStorefrontPage } from "@/pages/vendor-storefront-page";
+import { VerifyLicensePage } from "@/pages/verify-license-page";
 
 export function App() {
   return (
@@ -33,10 +35,13 @@ export function App() {
               <Route path="c/:code" element={<CrateDetailPage />} />
               <Route path="login" element={<LoginPage />} />
               <Route path="register" element={<RegisterPage />} />
+              <Route path="verify" element={<VerifyLicensePage />} />
+              <Route path="verify/:licenseId" element={<VerifyLicensePage />} />
               <Route element={<ProtectedRoute />}>
                 <Route path="checkout/:productId" element={<SoloCheckoutPage />} />
                 <Route path="orders" element={<OrdersPage />} />
                 <Route path="orders/:orderId" element={<OrderDetailPage />} />
+                <Route path="licenses" element={<LicensesPage />} />
                 <Route path="host" element={<HostPage />} />
                 <Route path="vendor" element={<VendorConsolePage />} />
               </Route>
