@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use psp::{
-    AuthorizeRequest, CaptureRequest, PaymentProvider, ProviderPayment, ProviderPaymentStatus,
-    PspError, RefundRequest, VoidRequest,
+    sign_webhook_payload, AuthorizeRequest, CaptureRequest, PaymentProvider, ProviderPayment,
+    ProviderPaymentStatus, PspError, RefundRequest, VoidRequest, WebhookPayload,
 };
 use uuid::Uuid;
 
@@ -23,10 +23,30 @@ struct IdempotencyEntry {
     result: Result<ProviderPayment, PspError>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone)]
+pub struct SignedWebhook {
+    pub signature_header: String,
+    pub body: Vec<u8>,
+    pub payload: WebhookPayload,
+}
+
+#[derive(Debug)]
 struct MockPspState {
     payments: HashMap<String, StoredPayment>,
     idempotency: HashMap<String, IdempotencyEntry>,
+    webhook_secret: String,
+    webhooks: Vec<SignedWebhook>,
+}
+
+impl Default for MockPspState {
+    fn default() -> Self {
+        Self {
+            payments: HashMap::new(),
+            idempotency: HashMap::new(),
+            webhook_secret: "whsec_mock_dev".to_string(),
+            webhooks: Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -37,6 +57,48 @@ pub struct MockPsp {
 impl MockPsp {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn with_webhook_secret(secret: impl Into<String>) -> Self {
+        let psp = Self::new();
+        psp.lock_state().webhook_secret = secret.into();
+        psp
+    }
+
+    pub fn drain_webhooks(&self) -> Vec<SignedWebhook> {
+        let mut guard = self.lock_state();
+        std::mem::take(&mut guard.webhooks)
+    }
+
+    fn emit_webhook(
+        guard: &mut MockPspState,
+        event_type: &str,
+        payment: &ProviderPayment,
+        amount: i64,
+        currency: &str,
+    ) {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+            .unwrap_or(0);
+        let payload = WebhookPayload {
+            event_id: format!("whk_mock_{}", Uuid::new_v4().simple()),
+            event_type: event_type.to_string(),
+            psp_payment_id: payment.psp_payment_id.clone(),
+            status: payment.status,
+            amount,
+            currency: currency.to_string(),
+            occurred_at: ts.to_string(),
+        };
+        if let Ok(body) = serde_json::to_vec(&payload) {
+            if let Ok(signature_header) = sign_webhook_payload(&guard.webhook_secret, ts, &body) {
+                guard.webhooks.push(SignedWebhook {
+                    signature_header,
+                    body,
+                    payload,
+                });
+            }
+        }
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, MockPspState> {
@@ -116,6 +178,13 @@ impl PaymentProvider for MockPsp {
                     hold_expires_at: Instant::now() + Duration::from_secs(ttl),
                 },
             );
+            Self::emit_webhook(
+                &mut guard,
+                "payment.authorized",
+                &payment,
+                payment.authorized_amount.amount,
+                payment.authorized_amount.currency.as_str(),
+            );
             Ok(payment)
         };
 
@@ -163,8 +232,16 @@ impl PaymentProvider for MockPsp {
                     ))
                 } else {
                     stored.payment.status = ProviderPaymentStatus::Captured;
-                    stored.payment.captured_amount = Some(req.amount);
-                    Ok(stored.payment.clone())
+                    stored.payment.captured_amount = Some(req.amount.clone());
+                    let captured_payment = stored.payment.clone();
+                    Self::emit_webhook(
+                        &mut guard,
+                        "payment.captured",
+                        &captured_payment,
+                        req.amount.amount,
+                        req.amount.currency.as_str(),
+                    );
+                    Ok(captured_payment)
                 }
             }
         };
@@ -199,7 +276,15 @@ impl PaymentProvider for MockPsp {
                     )))
                 } else {
                     stored.payment.status = ProviderPaymentStatus::Voided;
-                    Ok(stored.payment.clone())
+                    let voided_payment = stored.payment.clone();
+                    Self::emit_webhook(
+                        &mut guard,
+                        "payment.voided",
+                        &voided_payment,
+                        voided_payment.authorized_amount.amount,
+                        voided_payment.authorized_amount.currency.as_str(),
+                    );
+                    Ok(voided_payment)
                 }
             }
         };
@@ -231,7 +316,9 @@ impl PaymentProvider for MockPsp {
             None => Err(PspError::NotFound(req.psp_payment_id.clone())),
             Some(stored) => {
                 let Some(captured) = stored.payment.captured_amount.as_ref() else {
-                    return Err(PspError::InvalidState("payment has not been captured".into()));
+                    return Err(PspError::InvalidState(
+                        "payment has not been captured".into(),
+                    ));
                 };
                 if stored.payment.status != ProviderPaymentStatus::Captured {
                     Err(PspError::InvalidState(format!(
@@ -247,8 +334,16 @@ impl PaymentProvider for MockPsp {
                     ))
                 } else {
                     stored.payment.status = ProviderPaymentStatus::Refunded;
-                    stored.payment.refunded_amount = Some(req.amount);
-                    Ok(stored.payment.clone())
+                    stored.payment.refunded_amount = Some(req.amount.clone());
+                    let refunded_payment = stored.payment.clone();
+                    Self::emit_webhook(
+                        &mut guard,
+                        "payment.refunded",
+                        &refunded_payment,
+                        req.amount.amount,
+                        req.amount.currency.as_str(),
+                    );
+                    Ok(refunded_payment)
                 }
             }
         };

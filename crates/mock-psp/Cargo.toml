@@ -7,5 +7,6 @@ edition = "2021"
 async-trait = "0.1"
 domain = { path = "../domain" }
 psp = { path = "../psp" }
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 uuid = { version = "1", features = ["v4"] }

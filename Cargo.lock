@@ -1057,7 +1057,11 @@ dependencies = [
 name = "mock-psp"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "domain",
+ "psp",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
