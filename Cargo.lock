@@ -16,6 +16,7 @@ dependencies = [
  "axum",
  "domain",
  "http",
+ "http-body-util",
  "jsonwebtoken",
  "psp",
  "rand 0.8.8",
@@ -24,6 +25,7 @@ dependencies = [
  "sha2",
  "sqlx",
  "tokio",
+ "tower",
  "uuid",
 ]
 
