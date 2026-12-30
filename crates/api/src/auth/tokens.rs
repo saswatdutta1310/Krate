@@ -12,6 +12,8 @@ use crate::error::ApiError;
 pub struct AccessClaims {
     pub sub: Uuid,
     pub email: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo_id: Option<Uuid>,
     pub iat: i64,
     pub exp: i64,
 }
@@ -29,10 +31,21 @@ pub fn issue_access_token(
     secret: &str,
     ttl_seconds: i64,
 ) -> Result<String, ApiError> {
+    issue_scoped_access_token(user_id, email, None, secret, ttl_seconds)
+}
+
+pub fn issue_scoped_access_token(
+    user_id: Uuid,
+    email: &str,
+    demo_id: Option<Uuid>,
+    secret: &str,
+    ttl_seconds: i64,
+) -> Result<String, ApiError> {
     let now = current_unix_seconds()?;
     let claims = AccessClaims {
         sub: user_id,
         email: email.to_string(),
+        demo_id,
         iat: now,
         exp: now + ttl_seconds,
     };

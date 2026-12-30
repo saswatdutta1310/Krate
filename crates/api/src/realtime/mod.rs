@@ -122,6 +122,16 @@ pub async fn stream_crate_events(
         .acquire()
         .await
         .map_err(|_| ApiError::internal("failed to acquire db connection"))?;
+    let crate_demo_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT demo_id FROM crates WHERE id = $1")
+            .bind(crate_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|_| ApiError::internal("failed to check crate scope"))?
+            .flatten();
+    if crate_demo_id != auth_user.demo_id {
+        return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
+    }
     let detail = load_crate_detail(&mut conn, crate_id).await?;
     let is_member =
         detail.host_id == auth_user.id || detail.seats.iter().any(|s| s.user_id == auth_user.id);

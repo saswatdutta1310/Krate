@@ -9,14 +9,14 @@ use psp::{AuthorizeRequest, PspError, VoidRequest};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::audit::record_audit_event;
+use crate::audit::record_audit_event_scoped;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::idempotency::{
     begin_idempotent, complete_idempotent, hash_request_body, require_idempotency_key,
     IdempotencyOutcome,
 };
-use crate::inventory::reservation::{release_reserved_key, reserve_available_key};
+use crate::inventory::reservation::{release_reserved_key, reserve_available_key_scoped};
 use crate::realtime::notify_crate_updated;
 use crate::state::AppState;
 
@@ -38,15 +38,17 @@ pub(crate) async fn claim_seat_tx(
     conn: &mut PgConnection,
     crate_id: Uuid,
     user_id: Uuid,
+    demo_id: Option<Uuid>,
 ) -> Result<ClaimedSeat, ApiError> {
     let crate_row = sqlx::query(
         "SELECT id, product_id, price_version_id, min_seats, max_seats, state,
                 expires_at <= clock_timestamp() AS is_expired
          FROM crates
-         WHERE id = $1 AND demo_id IS NULL
+         WHERE id = $1 AND demo_id IS NOT DISTINCT FROM $2
          FOR UPDATE",
     )
     .bind(crate_id)
+    .bind(demo_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to lock crate"))?;
@@ -134,17 +136,24 @@ pub(crate) async fn claim_seat_tx(
 
     sqlx::query(
         "INSERT INTO crate_seats (id, demo_id, crate_id, user_id, status)
-         VALUES ($1, NULL, $2, $3, 'ACTIVE')",
+         VALUES ($1, $4, $2, $3, 'ACTIVE')",
     )
     .bind(seat_id)
     .bind(crate_id)
     .bind(user_id)
+    .bind(demo_id)
     .execute(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to create seat"))?;
 
-    let key_id =
-        reserve_available_key(conn, product_id, seat_id, &format!("seat:{seat_id}")).await?;
+    let key_id = reserve_available_key_scoped(
+        conn,
+        demo_id,
+        product_id,
+        seat_id,
+        &format!("seat:{seat_id}"),
+    )
+    .await?;
 
     sqlx::query("UPDATE crate_seats SET license_key_id = $2 WHERE id = $1")
         .bind(seat_id)
@@ -155,7 +164,7 @@ pub(crate) async fn claim_seat_tx(
 
     sqlx::query(
         "INSERT INTO orders (id, demo_id, crate_id, seat_id, user_id, authorized_amount, currency)
-         VALUES ($1, NULL, $2, $3, $4, $5, $6)",
+         VALUES ($1, $7, $2, $3, $4, $5, $6)",
     )
     .bind(order_id)
     .bind(crate_id)
@@ -163,6 +172,7 @@ pub(crate) async fn claim_seat_tx(
     .bind(user_id)
     .bind(promised_price.amount)
     .bind(&currency)
+    .bind(demo_id)
     .execute(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to create order"))?;
@@ -171,13 +181,14 @@ pub(crate) async fn claim_seat_tx(
         "INSERT INTO payments (
             id, demo_id, order_id, state, authorized_amount, currency, outbound_idempotency_key
          )
-         VALUES ($1, NULL, $2, 'AUTHORIZING', $3, $4, $5)",
+         VALUES ($1, $6, $2, 'AUTHORIZING', $3, $4, $5)",
     )
     .bind(payment_id)
     .bind(order_id)
     .bind(promised_price.amount)
     .bind(&currency)
     .bind(&outbound_idempotency_key)
+    .bind(demo_id)
     .execute(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to create payment"))?;
@@ -188,8 +199,9 @@ pub(crate) async fn claim_seat_tx(
         .await
         .map_err(|_| ApiError::internal("failed to bump crate version"))?;
 
-    record_audit_event(
+    record_audit_event_scoped(
         conn,
+        demo_id,
         Some(user_id),
         "crate",
         &crate_id.to_string(),
@@ -354,7 +366,7 @@ pub async fn join_crate(
         return Ok((status, Json(body)).into_response());
     }
 
-    let claimed = claim_seat_tx(&mut tx1, crate_id, auth_user.id).await?;
+    let claimed = claim_seat_tx(&mut tx1, crate_id, auth_user.id, auth_user.demo_id).await?;
     tx1.commit()
         .await
         .map_err(|_| ApiError::internal("failed to commit seat claim"))?;
@@ -539,8 +551,9 @@ pub async fn join_crate(
             .execute(&mut *tx2)
             .await
             .map_err(|_| ApiError::internal("failed to lock full crate"))?;
-        record_audit_event(
+        record_audit_event_scoped(
             &mut tx2,
+            auth_user.demo_id,
             Some(auth_user.id),
             "crate",
             &crate_id.to_string(),
@@ -554,8 +567,9 @@ pub async fn join_crate(
             .execute(&mut *tx2)
             .await
             .map_err(|_| ApiError::internal("failed to bump crate version"))?;
-        record_audit_event(
+        record_audit_event_scoped(
             &mut tx2,
+            auth_user.demo_id,
             Some(auth_user.id),
             "crate",
             &crate_id.to_string(),
@@ -617,12 +631,14 @@ pub async fn leave_seat(
         return Ok((status, Json(body)).into_response());
     }
 
-    let crate_state: Option<String> =
-        sqlx::query_scalar("SELECT state FROM crates WHERE id = $1 AND demo_id IS NULL FOR UPDATE")
-            .bind(crate_id)
-            .fetch_optional(&mut *tx1)
-            .await
-            .map_err(|_| ApiError::internal("failed to lock crate"))?;
+    let crate_state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM crates WHERE id = $1 AND demo_id IS NOT DISTINCT FROM $2 FOR UPDATE",
+    )
+    .bind(crate_id)
+    .bind(auth_user.demo_id)
+    .fetch_optional(&mut *tx1)
+    .await
+    .map_err(|_| ApiError::internal("failed to lock crate"))?;
 
     let Some(crate_state) = crate_state else {
         return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
@@ -708,8 +724,9 @@ pub async fn leave_seat(
         .await
         .map_err(|_| ApiError::internal("failed to bump crate version"))?;
 
-    record_audit_event(
+    record_audit_event_scoped(
         &mut tx1,
+        auth_user.demo_id,
         Some(auth_user.id),
         "crate",
         &crate_id.to_string(),
@@ -788,10 +805,11 @@ pub async fn cancel_crate(
     let crate_row = sqlx::query(
         "SELECT host_id, state
          FROM crates
-         WHERE id = $1 AND demo_id IS NULL
+         WHERE id = $1 AND demo_id IS NOT DISTINCT FROM $2
          FOR UPDATE",
     )
     .bind(crate_id)
+    .bind(auth_user.demo_id)
     .fetch_optional(&mut *tx1)
     .await
     .map_err(|_| ApiError::internal("failed to lock crate"))?;
@@ -841,8 +859,9 @@ pub async fn cancel_crate(
         .await
         .map_err(|_| ApiError::internal("failed to cancel crate"))?;
 
-    record_audit_event(
+    record_audit_event_scoped(
         &mut tx1,
+        auth_user.demo_id,
         Some(auth_user.id),
         "crate",
         &crate_id.to_string(),

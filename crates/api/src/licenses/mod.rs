@@ -66,7 +66,7 @@ pub async fn list_owned_licenses(
          JOIN crate_seats cs ON cs.id = lk.reserved_seat_id
          JOIN orders o ON o.seat_id = cs.id
          JOIN products pr ON pr.id = lk.product_id
-         WHERE o.user_id = $1 AND lk.state = 'ISSUED' AND lk.demo_id IS NULL
+         WHERE o.user_id = $1 AND lk.state = 'ISSUED' AND lk.demo_id IS NOT DISTINCT FROM $4
            AND ($2::uuid IS NULL OR lk.id > $2)
          ORDER BY lk.id ASC
          LIMIT $3",
@@ -74,6 +74,7 @@ pub async fn list_owned_licenses(
     .bind(auth_user.id)
     .bind(cursor_id)
     .bind(limit + 1)
+    .bind(auth_user.demo_id)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| ApiError::internal("failed to list owned licenses"))?;
@@ -134,10 +135,11 @@ pub async fn get_owned_license(
          JOIN crate_seats cs ON cs.id = lk.reserved_seat_id
          JOIN orders o ON o.seat_id = cs.id
          JOIN products pr ON pr.id = lk.product_id
-         WHERE lk.id = $1 AND o.user_id = $2 AND lk.state = 'ISSUED' AND lk.demo_id IS NULL",
+         WHERE lk.id = $1 AND o.user_id = $2 AND lk.state = 'ISSUED' AND lk.demo_id IS NOT DISTINCT FROM $3",
     )
     .bind(license_id)
     .bind(auth_user.id)
+    .bind(auth_user.demo_id)
     .fetch_optional(&state.pool)
     .await
     .map_err(|_| ApiError::internal("failed to load license"))?;

@@ -9,15 +9,26 @@ pub async fn reserve_available_key(
     seat_id: Uuid,
     reference_id: &str,
 ) -> Result<Uuid, ApiError> {
+    reserve_available_key_scoped(conn, None, product_id, seat_id, reference_id).await
+}
+
+pub async fn reserve_available_key_scoped(
+    conn: &mut PgConnection,
+    demo_id: Option<Uuid>,
+    product_id: Uuid,
+    seat_id: Uuid,
+    reference_id: &str,
+) -> Result<Uuid, ApiError> {
     let key_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id
          FROM license_keys
-         WHERE product_id = $1 AND state = 'AVAILABLE'
+         WHERE product_id = $1 AND state = 'AVAILABLE' AND demo_id IS NOT DISTINCT FROM $2
          ORDER BY id ASC
          LIMIT 1
          FOR UPDATE SKIP LOCKED",
     )
     .bind(product_id)
+    .bind(demo_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to claim available license key"))?;
@@ -42,8 +53,9 @@ pub async fn reserve_available_key(
 
     sqlx::query(
         "INSERT INTO inventory_ledger (demo_id, product_id, license_key_id, delta, reason, reference_id)
-         VALUES (NULL, $1, $2, -1, 'SEAT_RESERVED', $3)",
+         VALUES ($1, $2, $3, -1, 'SEAT_RESERVED', $4)",
     )
+    .bind(demo_id)
     .bind(product_id)
     .bind(key_id)
     .bind(reference_id)
@@ -63,7 +75,7 @@ pub async fn release_reserved_key(
         "UPDATE license_keys
          SET state = 'AVAILABLE', reserved_seat_id = NULL
          WHERE reserved_seat_id = $1 AND state = 'RESERVED'
-         RETURNING id, product_id",
+         RETURNING id, product_id, demo_id",
     )
     .bind(seat_id)
     .fetch_optional(&mut *conn)
@@ -79,11 +91,15 @@ pub async fn release_reserved_key(
     let product_id: Uuid = row
         .try_get("product_id")
         .map_err(|_| ApiError::internal("invalid key row"))?;
+    let demo_id: Option<Uuid> = row
+        .try_get("demo_id")
+        .map_err(|_| ApiError::internal("invalid key row"))?;
 
     sqlx::query(
         "INSERT INTO inventory_ledger (demo_id, product_id, license_key_id, delta, reason, reference_id)
-         VALUES (NULL, $1, $2, 1, 'SEAT_RELEASED', $3)",
+         VALUES ($1, $2, $3, 1, 'SEAT_RELEASED', $4)",
     )
+    .bind(demo_id)
     .bind(product_id)
     .bind(key_id)
     .bind(reference_id)
@@ -103,7 +119,7 @@ pub async fn issue_reserved_key(
         "UPDATE license_keys
          SET state = 'ISSUED', issued_at = clock_timestamp()
          WHERE reserved_seat_id = $1 AND state = 'RESERVED'
-         RETURNING id, product_id",
+         RETURNING id, product_id, demo_id",
     )
     .bind(seat_id)
     .fetch_optional(&mut *conn)
@@ -119,11 +135,15 @@ pub async fn issue_reserved_key(
     let product_id: Uuid = row
         .try_get("product_id")
         .map_err(|_| ApiError::internal("invalid key row"))?;
+    let demo_id: Option<Uuid> = row
+        .try_get("demo_id")
+        .map_err(|_| ApiError::internal("invalid key row"))?;
 
     sqlx::query(
         "INSERT INTO inventory_ledger (demo_id, product_id, license_key_id, delta, reason, reference_id)
-         VALUES (NULL, $1, $2, -1, 'KEY_ISSUED', $3)",
+         VALUES ($1, $2, $3, -1, 'KEY_ISSUED', $4)",
     )
+    .bind(demo_id)
     .bind(product_id)
     .bind(key_id)
     .bind(reference_id)

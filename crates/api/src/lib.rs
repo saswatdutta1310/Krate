@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod checkout;
 pub mod config;
 pub mod crates;
+pub mod demo;
 pub mod error;
 pub mod idempotency;
 pub mod inventory;
@@ -114,6 +115,7 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/events/crates/{crateId}",
             get(realtime::stream_crate_events),
         )
+        .route("/api/v1/demo/sessions", post(demo::create_demo_session))
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(
             "/api/v1/checkout/orders/{orderId}",

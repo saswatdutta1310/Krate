@@ -1,9 +1,11 @@
 use axum::extract::{Path, Query, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -82,8 +84,11 @@ async fn build_product_page(
 
 pub async fn list_public_products(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(query): Query<CatalogListQuery>,
 ) -> Result<Json<ProductPageDto>, ApiError> {
+    let demo_id =
+        AuthUser::from_optional_headers(&headers, &state.config.jwt_secret).and_then(|u| u.demo_id);
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let cursor_id = query
         .cursor
@@ -97,7 +102,7 @@ pub async fn list_public_products(
                 p.category, p.state, p.version, p.active_price_version_id
          FROM products p
          JOIN vendors v ON v.id = p.vendor_id
-         WHERE p.state = 'published' AND p.demo_id IS NULL
+         WHERE p.state = 'published' AND p.demo_id IS NOT DISTINCT FROM $5
            AND ($1::text IS NULL OR p.category = $1)
            AND ($2::uuid IS NULL OR p.vendor_id = $2)
            AND ($3::uuid IS NULL OR p.id > $3)
@@ -108,6 +113,7 @@ pub async fn list_public_products(
     .bind(query.vendor_id)
     .bind(cursor_id)
     .bind(limit + 1)
+    .bind(demo_id)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| ApiError::internal("failed to list public products"))?;
@@ -118,8 +124,24 @@ pub async fn list_public_products(
 
 pub async fn get_public_product(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(product_id): Path<Uuid>,
 ) -> Result<Json<ProductDetailDto>, ApiError> {
+    let demo_id =
+        AuthUser::from_optional_headers(&headers, &state.config.jwt_secret).and_then(|u| u.demo_id);
+    let product_demo_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT demo_id FROM products WHERE id = $1")
+            .bind(product_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|_| ApiError::internal("failed to check product scope"))?
+            .flatten();
+    if product_demo_id != demo_id {
+        return Err(ApiError::not_found(
+            "PRODUCT_NOT_FOUND",
+            "Product not found.",
+        ));
+    }
     let detail = load_product_detail(&state.pool, product_id).await?;
     if detail.state != "published" {
         return Err(ApiError::not_found(

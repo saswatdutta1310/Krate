@@ -80,6 +80,24 @@ pub struct CsrfResponse {
 pub struct AuthUser {
     pub id: Uuid,
     pub email: String,
+    pub demo_id: Option<Uuid>,
+}
+
+impl AuthUser {
+    pub fn from_optional_headers(headers: &HeaderMap, secret: &str) -> Option<Self> {
+        let token = headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty())?;
+        let claims = decode_access_token(token, secret).ok()?;
+        Some(Self {
+            id: claims.sub,
+            email: claims.email,
+            demo_id: claims.demo_id,
+        })
+    }
 }
 
 impl FromRequestParts<AppState> for AuthUser {
@@ -106,9 +124,26 @@ impl FromRequestParts<AppState> for AuthUser {
             })?;
 
         let claims = decode_access_token(token, &state.config.jwt_secret)?;
+        if let Some(demo_id) = claims.demo_id {
+            let valid: Option<bool> = sqlx::query_scalar(
+                "SELECT expires_at > clock_timestamp() FROM demo_sessions WHERE id = $1",
+            )
+            .bind(demo_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|_| ApiError::internal("failed to verify demo session"))?;
+
+            if valid != Some(true) {
+                return Err(ApiError::unauthorized(
+                    "DEMO_EXPIRED",
+                    "Demo session has expired or does not exist.",
+                ));
+            }
+        }
         Ok(Self {
             id: claims.sub,
             email: claims.email,
+            demo_id: claims.demo_id,
         })
     }
 }

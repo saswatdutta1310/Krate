@@ -86,11 +86,33 @@ pub async fn record_audit_event(
     action: &str,
     metadata: Value,
 ) -> Result<(), ApiError> {
+    record_audit_event_scoped(
+        conn,
+        None,
+        actor_user_id,
+        entity_type,
+        entity_id,
+        action,
+        metadata,
+    )
+    .await
+}
+
+pub async fn record_audit_event_scoped(
+    conn: &mut PgConnection,
+    demo_id: Option<Uuid>,
+    actor_user_id: Option<Uuid>,
+    entity_type: &str,
+    entity_id: &str,
+    action: &str,
+    metadata: Value,
+) -> Result<(), ApiError> {
     let redacted = redact_json_value(metadata);
     sqlx::query(
         "INSERT INTO audit_events (demo_id, actor_user_id, entity_type, entity_id, action, metadata)
-         VALUES (NULL, $1, $2, $3, $4, $5)",
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
+    .bind(demo_id)
     .bind(actor_user_id)
     .bind(entity_type)
     .bind(entity_id)
@@ -130,6 +152,17 @@ pub async fn list_crate_audit_events(
         .await
         .map_err(|_| ApiError::internal("failed to acquire db connection"))?;
 
+    let crate_demo_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT demo_id FROM crates WHERE id = $1")
+            .bind(crate_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|_| ApiError::internal("failed to check crate scope"))?
+            .flatten();
+    if crate_demo_id != auth_user.demo_id {
+        return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
+    }
+
     let detail = load_crate_detail(&mut conn, crate_id).await?;
     let is_member =
         detail.host_id == auth_user.id || detail.seats.iter().any(|s| s.user_id == auth_user.id);
@@ -144,10 +177,11 @@ pub async fn list_crate_audit_events(
         "SELECT id, actor_user_id, entity_type, entity_id, action, metadata,
                 to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
          FROM audit_events
-         WHERE demo_id IS NULL AND entity_type = 'crate' AND entity_id = $1
+         WHERE demo_id IS NOT DISTINCT FROM $2 AND entity_type = 'crate' AND entity_id = $1
          ORDER BY id ASC",
     )
     .bind(crate_id.to_string())
+    .bind(auth_user.demo_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to load crate audit events"))?;

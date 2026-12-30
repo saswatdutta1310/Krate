@@ -13,7 +13,7 @@ use domain::{CrateConfig, Money, PriceSchedule, PriceTier};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-use crate::audit::record_audit_event;
+use crate::audit::record_audit_event_scoped;
 use crate::auth::AuthUser;
 use crate::catalog::{MoneyDto, PageInfoDto, PriceTierDto};
 use crate::checkout::generate_crate_code;
@@ -144,7 +144,7 @@ pub(crate) async fn load_crate_summary(
                 ) AS authorized_seats
          FROM crates c
          JOIN products pr ON pr.id = c.product_id
-         WHERE c.id = $1 AND c.demo_id IS NULL",
+         WHERE c.id = $1",
     )
     .bind(crate_id)
     .fetch_optional(&mut *conn)
@@ -328,9 +328,10 @@ pub async fn create_crate(
     let product_row = sqlx::query(
         "SELECT state, active_price_version_id
          FROM products
-         WHERE id = $1 AND demo_id IS NULL",
+         WHERE id = $1 AND demo_id IS NOT DISTINCT FROM $2",
     )
     .bind(req.product_id)
+    .bind(auth_user.demo_id)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("failed to load product"))?;
@@ -383,7 +384,7 @@ pub async fn create_crate(
                 min_seats, max_seats, state, version, expires_at
              )
              VALUES (
-                $1, NULL, $2, $3, $4, $5,
+                $1, $9, $2, $3, $4, $5,
                 $6, $7, 'OPEN', 1, clock_timestamp() + ($8 * INTERVAL '1 hour')
              )
              ON CONFLICT (demo_id, code) DO NOTHING",
@@ -396,6 +397,7 @@ pub async fn create_crate(
         .bind(min_seats_i32)
         .bind(max_seats_i32)
         .bind(duration_hours_i64)
+        .bind(auth_user.demo_id)
         .execute(&mut *tx)
         .await
         .map_err(|_| ApiError::internal("failed to create crate"))?;
@@ -411,8 +413,9 @@ pub async fn create_crate(
     }
 
     let detail = load_crate_detail(&mut tx, crate_id).await?;
-    record_audit_event(
+    record_audit_event_scoped(
         &mut tx,
+        auth_user.demo_id,
         Some(auth_user.id),
         "crate",
         &crate_id.to_string(),
@@ -470,7 +473,7 @@ pub async fn list_crates(
         "SELECT DISTINCT c.id
          FROM crates c
          LEFT JOIN crate_seats cs ON cs.crate_id = c.id AND cs.user_id = $1 AND cs.status = 'ACTIVE'
-         WHERE c.demo_id IS NULL
+         WHERE c.demo_id IS NOT DISTINCT FROM $5
            AND (c.host_id = $1 OR cs.id IS NOT NULL)
            AND ($2::text IS NULL OR c.state = $2)
            AND ($3::uuid IS NULL OR c.id > $3)
@@ -481,6 +484,7 @@ pub async fn list_crates(
     .bind(state_filter)
     .bind(cursor_id)
     .bind(limit + 1)
+    .bind(auth_user.demo_id)
     .fetch_all(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to list crates"))?;
@@ -511,8 +515,11 @@ pub async fn list_crates(
 
 pub async fn preview_crate_by_code(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(code): Path<String>,
 ) -> Result<Json<CratePreviewDto>, ApiError> {
+    let demo_id =
+        AuthUser::from_optional_headers(&headers, &state.config.jwt_secret).and_then(|u| u.demo_id);
     let normalized = code.trim().to_ascii_uppercase();
     if !is_valid_crockford_code(&normalized) {
         return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
@@ -541,9 +548,10 @@ pub async fn preview_crate_by_code(
          FROM crates c
          JOIN products pr ON pr.id = c.product_id
          JOIN vendors v ON v.id = pr.vendor_id
-         WHERE c.code = $1 AND c.demo_id IS NULL",
+         WHERE c.code = $1 AND c.demo_id IS NOT DISTINCT FROM $2",
     )
     .bind(&normalized)
+    .bind(demo_id)
     .fetch_optional(&mut *conn)
     .await
     .map_err(|_| ApiError::internal("failed to preview crate"))?;
@@ -611,6 +619,17 @@ pub async fn get_crate_detail(
         .acquire()
         .await
         .map_err(|_| ApiError::internal("failed to acquire db connection"))?;
+
+    let crate_demo_id: Option<Uuid> =
+        sqlx::query_scalar("SELECT demo_id FROM crates WHERE id = $1")
+            .bind(crate_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(|_| ApiError::internal("failed to check crate scope"))?
+            .flatten();
+    if crate_demo_id != auth_user.demo_id {
+        return Err(ApiError::not_found("CRATE_NOT_FOUND", "Crate not found."));
+    }
 
     let detail = load_crate_detail(&mut conn, crate_id).await?;
     let is_member =
