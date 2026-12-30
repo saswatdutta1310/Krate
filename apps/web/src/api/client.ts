@@ -8,8 +8,21 @@ export type RegisterRequest = components["schemas"]["RegisterRequest"];
 export type LoginRequest = components["schemas"]["LoginRequest"];
 export type CsrfResponse = components["schemas"]["CsrfResponse"];
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
+function resolveApiBaseUrl(): string {
+  if (import.meta.env.VITE_API_BASE_URL) {
+    return import.meta.env.VITE_API_BASE_URL;
+  }
+  if (
+    typeof window !== "undefined" &&
+    window.location?.origin &&
+    window.location.origin.startsWith("http")
+  ) {
+    return `${window.location.origin}/api/v1`;
+  }
+  return "/api/v1";
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
 
 export class ApiError extends Error {
   readonly status: number;
