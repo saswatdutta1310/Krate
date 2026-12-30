@@ -1,0 +1,20 @@
+use domain::Money;
+
+fn service_label() -> String {
+    let zero = Money::new(0, "USD");
+    format!("stackcrate-mock-psp ({})", zero.currency)
+}
+
+fn main() {
+    println!("{}", service_label());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::service_label;
+
+    #[test]
+    fn service_label_formats() {
+        assert_eq!(service_label(), "stackcrate-mock-psp (USD)");
+    }
+}
