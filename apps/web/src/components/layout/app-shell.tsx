@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { Menu, X } from "lucide-react";
-import { Link, NavLink, Outlet } from "react-router-dom";
+import { LogOut, Menu, X } from "lucide-react";
+import { Link, NavLink, Outlet, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -55,6 +56,20 @@ function CrateMark() {
 
 export function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const { status, user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await logout();
+      setMobileMenuOpen(false);
+      void navigate("/login", { replace: true });
+    } finally {
+      setLoggingOut(false);
+    }
+  }
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg text-ink">
@@ -98,6 +113,35 @@ export function AppShell() {
           </div>
 
           <div className="flex items-center gap-2">
+            {status === "authenticated" && user ? (
+              <div className="hidden items-center gap-2 md:flex">
+                <span className="max-w-36 truncate font-mono-tabular text-xs text-ink-muted">
+                  {user.display_name}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={loggingOut}
+                  onClick={() => {
+                    void handleLogout();
+                  }}
+                >
+                  <LogOut className="size-3.5" aria-hidden="true" />
+                  <span>{loggingOut ? "Signing out..." : "Sign out"}</span>
+                </Button>
+              </div>
+            ) : status !== "loading" ? (
+              <div className="hidden items-center gap-1.5 md:flex">
+                <Button asChild variant="ghost" size="sm">
+                  <Link to="/login">Sign in</Link>
+                </Button>
+                <Button asChild size="sm">
+                  <Link to="/register">Register</Link>
+                </Button>
+              </div>
+            ) : null}
+
             <ThemeToggle />
 
             <Button
@@ -146,6 +190,48 @@ export function AppShell() {
                 </li>
               ))}
             </ul>
+
+            <div className="mt-2 border-t border-border pt-2">
+              {status === "authenticated" && user ? (
+                <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                  <span className="truncate font-mono-tabular text-xs text-ink-muted">
+                    {user.display_name}
+                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={loggingOut}
+                    onClick={() => {
+                      void handleLogout();
+                    }}
+                  >
+                    <LogOut className="size-3.5" aria-hidden="true" />
+                    <span>{loggingOut ? "Signing out..." : "Sign out"}</span>
+                  </Button>
+                </div>
+              ) : status !== "loading" ? (
+                <div className="flex items-center gap-2 px-1">
+                  <Button
+                    asChild
+                    variant="outline"
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <Link to="/login">Sign in</Link>
+                  </Button>
+                  <Button
+                    asChild
+                    size="sm"
+                    className="flex-1"
+                    onClick={() => setMobileMenuOpen(false)}
+                  >
+                    <Link to="/register">Register</Link>
+                  </Button>
+                </div>
+              ) : null}
+            </div>
           </nav>
         )}
       </header>
