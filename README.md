@@ -17,6 +17,21 @@ For the full product and concurrency specification, see [docs/SPEC.md](docs/SPEC
 | --- | --- | --- |
 | ![Crates overview](docs/screenshots/landing.png) | ![Catalog search](docs/screenshots/catalog.png) | ![Demo crate and X-Ray drawer](docs/screenshots/crate-xray.png) |
 
+## Architecture
+
+```mermaid
+flowchart LR
+  Browser["Browser (React + Vite)"] -->|"/api/v1 HTTP + Idempotency-Key"| Api["Axum API (crates/api)"]
+  Browser -->|"SSE over fetch + Last-Event-ID"| Api
+  Api -->|"Pricing + state machine"| Domain["Domain (crates/domain)"]
+  Api -->|"Authorize / Capture / Void / Refund"| Psp["Mock PSP (crates/mock-psp)"]
+  Api -->|"FOR UPDATE / SKIP LOCKED"| Pg[("PostgreSQL 16+")]
+  Pg -->|"LISTEN / NOTIFY"| Api
+  Worker["Background Workers"] -->|"Expiry + reconciliation"| Pg
+```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full request and settlement flow.
+
 ## One-Command Local Start
 
 Prerequisites: Docker (for PostgreSQL 16), Rust toolchain (`cargo`), and Node.js 22+ (`npm`).
