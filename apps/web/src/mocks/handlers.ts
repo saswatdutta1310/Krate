@@ -967,4 +967,33 @@ export const handlers = [
     }
     return HttpResponse.json(lic, { status: 200 });
   }),
+
+  http.post("/api/v1/demo/sessions", () => {
+    const seeded = MOCK_CRATES[0];
+    return HttpResponse.json(
+      {
+        demo_id: "dem_01JX8900000000000000000001",
+        seeded_crate_code: seeded?.code ?? "7K4M9P",
+        expires_at: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
+      },
+      { status: 201 },
+    );
+  }),
+
+  http.post("/api/v1/demo/sessions/:demoId/reset", ({ params }) => {
+    const seeded = MOCK_CRATES[0];
+    if (seeded) {
+      seeded.state = "OPEN";
+      seeded.authorized_seats = Math.min(3, seeded.seats.length);
+      seeded.version += 1;
+    }
+    return HttpResponse.json(
+      {
+        demo_id: String(params.demoId ?? "dem_01JX8900000000000000000001"),
+        seeded_crate_code: seeded?.code ?? "7K4M9P",
+        expires_at: new Date(Date.now() + 4 * 3600 * 1000).toISOString(),
+      },
+      { status: 200 },
+    );
+  }),
 ];

@@ -2,6 +2,7 @@ import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { ProtectedRoute } from "@/components/auth/protected-route";
 import { AppShell } from "@/components/layout/app-shell";
 import { AuthProvider } from "@/lib/auth";
+import { DemoProvider } from "@/lib/demo";
 import { ThemeProvider } from "@/lib/theme";
 import { CatalogPage } from "@/pages/catalog-page";
 import { CrateDetailPage } from "@/pages/crate-detail-page";
@@ -24,7 +25,8 @@ export function App() {
   return (
     <ThemeProvider>
       <AuthProvider>
-        <BrowserRouter>
+        <DemoProvider>
+          <BrowserRouter>
           <Routes>
             <Route element={<AppShell />}>
               <Route index element={<CratesPage />} />
@@ -48,7 +50,8 @@ export function App() {
               <Route path="*" element={<NotFoundPage />} />
             </Route>
           </Routes>
-        </BrowserRouter>
+          </BrowserRouter>
+        </DemoProvider>
       </AuthProvider>
     </ThemeProvider>
   );
