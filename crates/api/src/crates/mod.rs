@@ -1,5 +1,6 @@
 pub mod dto;
 pub mod seats;
+pub mod worker;
 
 pub use crate::inventory::reservation::expire_stale_reservations as expire_abandoned_holds;
 
