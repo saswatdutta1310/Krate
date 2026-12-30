@@ -6,64 +6,92 @@ Group checkout for vendor-authorized volume seats of developer tools and digital
 
 For the full product and concurrency specification, see [docs/SPEC.md](docs/SPEC.md) and [api/openapi.yaml](api/openapi.yaml).
 
-## Repository layout
+## Live Demo
+
+- **Status:** Pending cloud deployment (no live URL is provisioned yet; see [deploy/README.md](deploy/README.md) for Fly.io, Render, and Railway target configurations and trade-offs).
+- **Local interactive demo:** Start the stack locally and click **Try the demo** on `/` to launch a seeded group crate with persona switching (`Buyer`, `Teammate`, `Vendor`), the live **X-Ray** timeline drawer, and the **Break It** failure lab.
+
+## Screenshots
+
+| Crates Overview (`/`) | Catalog Search (`/catalog`) | Demo Crate & X-Ray Drawer (`/c/:code`) |
+| --- | --- | --- |
+| ![Crates overview](docs/screenshots/landing.png) | ![Catalog search](docs/screenshots/catalog.png) | ![Demo crate and X-Ray drawer](docs/screenshots/crate-xray.png) |
+
+## One-Command Local Start
+
+Prerequisites: Docker (for PostgreSQL 16), Rust toolchain (`cargo`), and Node.js 22+ (`npm`).
+
+```bash
+cp .env.example .env && make up && (cargo run -p api &) && npm --prefix apps/web install && npm --prefix apps/web run dev
+```
+
+This starts PostgreSQL 16 on `localhost:5432` via `docker-compose.yml`, runs SQLx migrations automatically on `api` startup, binds the Axum API on `http://127.0.0.1:8080`, and starts the Vite dev server on `http://127.0.0.1:5173` (proxying `/api` to `127.0.0.1:8080`).
+
+### Step-by-Step Commands
+
+1. **Database:**
+   ```bash
+   cp .env.example .env
+   make up               # docker compose up -d (PostgreSQL 16 on localhost:5432)
+   ```
+2. **Backend (`crates/`):**
+   ```bash
+   make check            # cargo fmt --all -- --check, clippy -D warnings, cargo test --workspace
+   cargo run -p api      # runs migrations on startup and serves 127.0.0.1:8080
+   ```
+3. **Frontend (`apps/web/`):**
+   ```bash
+   cd apps/web
+   npm install
+   npm run dev           # Vite dev server at http://127.0.0.1:5173
+   npm run lint          # ESLint
+   npm run typecheck     # tsc -b --noEmit
+   npm test              # Vitest + MSW unit/integration suite
+   npm run test:e2e      # Playwright real-stack & accessibility tests (requires running api + postgres)
+   npm run build         # tsc -b && vite build
+   ```
+
+## Repository Layout
 
 ```text
 api/
-  openapi.yaml        OpenAPI 3.0.3 contract (/api/v1)
+  openapi.yaml          OpenAPI 3.0.3 contract (/api/v1)
 apps/
-  web/                React + TypeScript + Vite + Tailwind + shadcn/ui frontend
+  web/                  React + TypeScript + Vite + Tailwind + shadcn/ui frontend + Playwright E2E
 crates/
-  domain/             Pricing, crate state machine, payment & capture policy
-  api/                Axum HTTP API & SQLx persistence
-  psp/                PSP client traits and types
-  mock-psp/           Local mock payment service provider
+  domain/               Pricing tiers, crate state machine, payment & capture policy
+  api/                  Axum HTTP API, SQLx persistence, background workers, SSE
+  psp/                  PSP client traits and types
+  mock-psp/             Local mock payment service provider
+deploy/
+  README.md             Container image, health checks, and hosting options
 docs/
-  SPEC.md             Product, payment, and concurrency specification
+  SPEC.md               Product, payment, and concurrency specification
+  ARCHITECTURE.md       System architecture diagram and data flow
+  DECISIONS.md          Locking, settlement, and real-time decision records
+  FAILURE_LAB.md        Failure Lab guide and honest limitations
+load/
+  search.md             PostgreSQL 18.7 search query plans and timings (100,027 products)
+  search_load.js        k6 catalog search load script
+  seat_claim_load.js    k6 concurrent seat-claim contention script
+  verify_no_double_sold_keys.sql
 ```
 
-## Local setup
+## Measured Numbers (`load/` and `deploy/`)
 
-### 1. Environment and database
+All measurements below are taken directly from [`load/search.md`](load/search.md) and [`deploy/README.md`](deploy/README.md) against PostgreSQL 18.7:
 
-```bash
-cp .env.example .env
-make up
-```
+- **Ranked catalog search** (`Forge Profiler`, 100,027 published products, candidate cap 1000, limit 20): **216.587 ms -> 207.480 ms** (buffers **20,132 -> 10,877**)
+- **Selective ranked search** (`Forge Profiler Cloud 10050`): **270.616 ms -> 146.642 ms** (buffers **20,132 -> 6,728**)
+- **Facet counts** (`Forge Profiler`, `GROUP BY category`): **199.727 ms -> 124.541 ms** (buffers **20,018 -> 10,835**)
+- **Price-sorted search** (`Forge Profiler`, `price_asc`): **229.170 ms -> 192.070 ms** (buffers **26,090 -> 16,835**)
+- **100-way concurrent last-seat contention** (`hundred_concurrent_claims_for_last_seat_exactly_one_wins`): **1** `201 Created`, **99** `409 Conflict`, **2** `RESERVED` keys, crate transitioned to `LOCKED` (**1.18 s**)
+- **Double-sold key check** (`load/verify_no_double_sold_keys.sql`): `keys_with_multiple_seats = 0`, `keys_issued_multiple_times = 0`
+- **k6 load scripts** (`load/search_load.js`, `load/seat_claim_load.js`): not executed locally (`k6` binary not installed in this environment)
 
-`docker-compose.yml` starts PostgreSQL 16 on `localhost:5432`.
+## Further Documentation
 
-### 2. Backend (Rust workspace)
-
-```bash
-make check            # cargo fmt --all -- --check, clippy -D warnings, cargo test --workspace
-```
-
-### 3. Frontend (`apps/web`)
-
-```bash
-cd apps/web
-npm install
-npm run dev
-```
-
-Available frontend scripts in `apps/web`:
-
-```bash
-npm run gen:api       # Regenerate src/api/schema.d.ts from api/openapi.yaml
-npm test              # Run Vitest + MSW test suite
-npm run build         # TypeScript check (tsc -b) and Vite production build
-npm run lint          # ESLint
-```
-
-## Implemented frontend routes
-
-- `/` — Active crates overview with physical slot-grid preview
-- `/catalog` — Published product catalog with cursor pagination, debounced search, URL-persisted category/vendor facets, `/` keyboard shortcut, and filter-clearing empty states
-- `/products/:productId` — Product detail and 3 / 5 / 10-seat volume price ladder
-- `/vendors/:vendorId` — Public vendor storefront
-- `/checkout/:productId` — Solo checkout reusing one `Idempotency-Key` per attempt on retry
-- `/orders`, `/orders/:orderId` — Order list and honest payment settlement states (`AUTHORIZING`, `AUTHORIZED`, `CAPTURING`, `UNKNOWN`, `CAPTURED`, `VOIDED`, `REFUNDED`, `FAILED`)
-- `/licenses`, `/verify`, `/verify/:licenseId` — Masked license keys with reveal/copy and license verification
-- `/vendor` — Vendor workbench with inline tier validation, `409` stale-version conflict recovery, publishing, and key upload
-- `/login`, `/register` — Session auth with in-memory access token and single shared in-flight refresh
+- [System Architecture](docs/ARCHITECTURE.md)
+- [Decision Records (Locking, Settlement, SSE)](docs/DECISIONS.md)
+- [Failure Lab Guide & Honest Limitations](docs/FAILURE_LAB.md)
+- [Deployment & Operations](deploy/README.md)
