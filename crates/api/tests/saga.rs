@@ -1,4 +1,11 @@
-use api::crates::worker::lock_filled_and_due_crates;
+use std::sync::Arc;
+
+use api::config::Config;
+use api::crates::worker::{expire_unfilled_crates, lock_filled_and_due_crates};
+use api::state::AppState;
+use domain::Money as PspMoney;
+use mock_psp::MockPsp;
+use psp::{AuthorizeRequest, PaymentProvider};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -263,4 +270,62 @@ async fn locks_filled_and_due_crates_respecting_grace_period() {
         .await
         .expect("state");
     assert_eq!(grace_state, "OPEN");
+}
+
+#[tokio::test]
+async fn expires_unfilled_crates_and_voids_holds() {
+    let Some(pool) = setup_pool().await else {
+        return;
+    };
+    let psp = Arc::new(MockPsp::with_webhook_secret("whsec_saga"));
+    let mut config = Config::from_env().expect("config");
+    config.jwt_secret = "saga-jwt".into();
+    config.key_encryption_secret = "saga-key".into();
+    let state = AppState::with_psp(pool.clone(), config, psp.clone());
+
+    let (crate_id, product_id, payment_ids) =
+        seed_crate_fixture(&pool, 3, 5, -90, &["AUTHORIZED"]).await;
+
+    // Authorize the payment on MockPsp so void() succeeds against real MockPsp state.
+    let auth = psp
+        .authorize(AuthorizeRequest {
+            payment_method_token: "pm_tok_visa_4242".into(),
+            amount: PspMoney::try_new(5000, "USD").expect("usd"),
+            idempotency_key: format!("authorize:{}", payment_ids[0]),
+            hold_ttl_seconds: None,
+        })
+        .await
+        .expect("auth");
+    sqlx::query("UPDATE payments SET psp_payment_id = $2 WHERE id = $1")
+        .bind(payment_ids[0])
+        .bind(&auth.psp_payment_id)
+        .execute(&pool)
+        .await
+        .expect("set psp id");
+
+    let expired = expire_unfilled_crates(&state).await.expect("expire");
+    assert!(expired.contains(&crate_id));
+
+    let cstate: String = sqlx::query_scalar("SELECT state FROM crates WHERE id = $1")
+        .bind(crate_id)
+        .fetch_one(&pool)
+        .await
+        .expect("state");
+    assert_eq!(cstate, "EXPIRED");
+
+    let pstate: String = sqlx::query_scalar("SELECT state FROM payments WHERE id = $1")
+        .bind(payment_ids[0])
+        .fetch_one(&pool)
+        .await
+        .expect("pstate");
+    assert_eq!(pstate, "VOIDED");
+
+    let avail: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM license_keys WHERE product_id = $1 AND state = 'AVAILABLE'",
+    )
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await
+    .expect("avail");
+    assert_eq!(avail, 1);
 }
