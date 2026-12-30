@@ -18,6 +18,8 @@ type CreatePriceVersionRequest = components["schemas"]["CreatePriceVersionReques
 type UploadLicenseKeysRequest = components["schemas"]["UploadLicenseKeysRequest"];
 type InventoryLedgerEntry = components["schemas"]["InventoryLedgerEntry"];
 type CreateCrateRequest = components["schemas"]["CreateCrateRequest"];
+type CrateDetail = components["schemas"]["CrateDetail"];
+type CratePreview = components["schemas"]["CratePreview"];
 type OrderSummary = components["schemas"]["OrderSummary"];
 type LicenseKeySummary = components["schemas"]["LicenseKeySummary"];
 
@@ -239,6 +241,79 @@ export const MOCK_LICENSES: LicenseKeySummary[] = [
     issued_at: "2026-12-30T09:01:00Z",
   },
 ];
+
+export const MOCK_CRATES: CrateDetail[] = [
+  {
+    id: "crt_01JX8300000000000000000001",
+    code: "7K4M9P",
+    product_id: "prd_01JX8100000000000000000001",
+    product_name: "Forge Profiler Pro",
+    price_version_id: "pvr_01JX8100000000000000000010",
+    host_id: DEFAULT_USER.id,
+    min_seats: 5,
+    max_seats: 15,
+    authorized_seats: 3,
+    current_unit_price: { amount: 3900, currency: "USD" },
+    promised_max_unit_price: { amount: 3900, currency: "USD" },
+    state: "OPEN",
+    version: 4,
+    expires_at: new Date(Date.now() + 14 * 3600 * 1000).toISOString(),
+    created_at: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
+    tiers: MOCK_PRODUCTS[0]?.active_price_version?.tiers ?? [],
+    seats: [
+      {
+        id: "set_01JX8400000000000000000001",
+        crate_id: "crt_01JX8300000000000000000001",
+        user_id: "usr_peer_001",
+        payment_id: "pay_01JX8500000000000000000001",
+        payment_state: "AUTHORIZED",
+        authorized_amount: { amount: 3900, currency: "USD" },
+        captured_amount: null,
+        joined_at: new Date(Date.now() - 90 * 60 * 1000).toISOString(),
+      },
+      {
+        id: "set_01JX8400000000000000000002",
+        crate_id: "crt_01JX8300000000000000000001",
+        user_id: "usr_peer_002",
+        payment_id: "pay_01JX8500000000000000000002",
+        payment_state: "AUTHORIZED",
+        authorized_amount: { amount: 3900, currency: "USD" },
+        captured_amount: null,
+        joined_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      },
+      {
+        id: "set_01JX8400000000000000000003",
+        crate_id: "crt_01JX8300000000000000000001",
+        user_id: "usr_peer_003",
+        payment_id: "pay_01JX8500000000000000000003",
+        payment_state: "AUTHORIZED",
+        authorized_amount: { amount: 3900, currency: "USD" },
+        captured_amount: null,
+        joined_at: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
+      },
+    ],
+  },
+];
+
+function toCratePreview(crate: CrateDetail): CratePreview {
+  const product = MOCK_PRODUCTS.find((p) => p.id === crate.product_id);
+  return {
+    id: crate.id,
+    code: crate.code,
+    product_id: crate.product_id,
+    product_name: crate.product_name,
+    vendor_name: product?.vendor_name ?? "StackCrate Vendor",
+    min_seats: crate.min_seats,
+    max_seats: crate.max_seats,
+    authorized_seats: crate.authorized_seats,
+    current_unit_price: crate.current_unit_price,
+    promised_max_unit_price: crate.promised_max_unit_price,
+    state: crate.state,
+    version: crate.version,
+    expires_at: crate.expires_at,
+    tiers: crate.tiers,
+  };
+}
 
 export const handlers = [
   http.get("/api/v1/auth/csrf", () => {
@@ -542,6 +617,44 @@ export const handlers = [
     );
   }),
 
+  http.get("/api/v1/crates", ({ request }) => {
+    const url = new URL(request.url);
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+    const state = url.searchParams.get("state");
+    const filtered = state
+      ? MOCK_CRATES.filter((c) => c.state === state)
+      : MOCK_CRATES;
+    return HttpResponse.json(paginate(filtered, cursor, limit), { status: 200 });
+  }),
+
+  http.get("/api/v1/crates/code/:code", ({ params }) => {
+    const code = String(params.code ?? "").toUpperCase();
+    const crate = MOCK_CRATES.find((c) => c.code === code);
+    if (!crate) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Crate not found."), {
+        status: 404,
+      });
+    }
+    return HttpResponse.json(toCratePreview(crate), {
+      status: 200,
+      headers: { Date: new Date().toUTCString() },
+    });
+  }),
+
+  http.get("/api/v1/crates/:crateId", ({ params }) => {
+    const crate = MOCK_CRATES.find((c) => c.id === params.crateId);
+    if (!crate) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Crate not found."), {
+        status: 404,
+      });
+    }
+    return HttpResponse.json(crate, {
+      status: 200,
+      headers: { Date: new Date().toUTCString() },
+    });
+  }),
+
   http.post("/api/v1/crates", async ({ request }) => {
     const idemKey = request.headers.get("Idempotency-Key");
     if (!idemKey) {
@@ -558,29 +671,34 @@ export const handlers = [
       });
     }
     const tiers = product.active_price_version?.tiers ?? [];
-    const basePrice = tiers[0]?.unit_price ?? { amount: 4900, currency: "USD" };
-    return HttpResponse.json(
-      {
-        id: `crt_solo_${Date.now()}`,
-        code: "7K4M9P",
-        product_id: product.id,
-        product_name: product.name,
-        price_version_id: product.active_price_version?.id ?? "pvr_1",
-        host_id: DEFAULT_USER.id,
-        min_seats: body.min_seats,
-        max_seats: body.max_seats,
-        authorized_seats: 0,
-        current_unit_price: basePrice,
-        promised_max_unit_price: basePrice,
-        state: "OPEN",
-        version: 1,
-        expires_at: new Date(Date.now() + body.duration_hours * 3600 * 1000).toISOString(),
-        created_at: new Date().toISOString(),
-        tiers,
-        seats: [],
-      },
-      { status: 201 },
-    );
+    const sortedTiers = [...tiers].sort((a, b) => a.min_qty - b.min_qty);
+    let minSeatPrice = sortedTiers[0]?.unit_price ?? { amount: 4900, currency: "USD" };
+    for (const tier of sortedTiers) {
+      if (tier.min_qty <= body.min_seats) {
+        minSeatPrice = tier.unit_price;
+      }
+    }
+    const created: CrateDetail = {
+      id: `crt_${Date.now()}`,
+      code: "7K4M9P",
+      product_id: product.id,
+      product_name: product.name,
+      price_version_id: product.active_price_version?.id ?? "pvr_1",
+      host_id: DEFAULT_USER.id,
+      min_seats: body.min_seats,
+      max_seats: body.max_seats,
+      authorized_seats: 0,
+      current_unit_price: minSeatPrice,
+      promised_max_unit_price: minSeatPrice,
+      state: "OPEN",
+      version: 1,
+      expires_at: new Date(Date.now() + body.duration_hours * 3600 * 1000).toISOString(),
+      created_at: new Date().toISOString(),
+      tiers,
+      seats: [],
+    };
+    MOCK_CRATES.unshift(created);
+    return HttpResponse.json(created, { status: 201 });
   }),
 
   http.post("/api/v1/crates/:crateId/join", ({ params, request }) => {

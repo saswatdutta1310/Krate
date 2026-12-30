@@ -124,9 +124,12 @@ export function ProductPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button asChild variant="outline" size="sm">
             <Link to="/catalog">Catalog</Link>
+          </Button>
+          <Button asChild variant="secondary" size="sm">
+            <Link to={`/host?productId=${product.id}`}>Host a crate</Link>
           </Button>
           <Button asChild variant="secondary" size="sm">
             <Link to="/join">Join a crate</Link>
