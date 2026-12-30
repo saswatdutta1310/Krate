@@ -296,3 +296,132 @@ async fn create_preview_list_and_detail_crate() {
         .expect("resp");
     assert_eq!(outsider_resp.status(), StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn claim_seat_reserves_one_key_and_enforces_capacity() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let app = build_router(state);
+    let (host_id, host_jwt) = register_user(&app, "claim-host").await;
+    let (_, buyer1_jwt) = register_user(&app, "claim-b1").await;
+    let (_, buyer2_jwt) = register_user(&app, "claim-b2").await;
+
+    let product_id = seed_product_with_tiers(&pool, host_id, &[(1, 4900), (2, 3900)], 2).await;
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("crate-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "product_id": product_id,
+                        "min_seats": 1,
+                        "max_seats": 2,
+                        "duration_hours": 24
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let crate_id = body_json(create_resp).await["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+
+    // Buyer 1 claims first seat -> 201 and 1 key reserved.
+    let join1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/join"))
+                .header(AUTHORIZATION, format!("Bearer {buyer1_jwt}"))
+                .header("idempotency-key", format!("join1-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(join1_resp.status(), StatusCode::CREATED);
+    let join1 = body_json(join1_resp).await;
+    let seat1_id = Uuid::parse_str(join1["seat"]["id"].as_str().expect("seat id")).expect("uuid");
+
+    let reserved_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM license_keys WHERE reserved_seat_id = $1 AND state = 'RESERVED'",
+    )
+    .bind(seat1_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count");
+    assert_eq!(reserved_count, 1);
+
+    // Duplicate join by buyer 1 -> 409 ALREADY_JOINED.
+    let dup_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/join"))
+                .header(AUTHORIZATION, format!("Bearer {buyer1_jwt}"))
+                .header("idempotency-key", format!("join1-dup-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(dup_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(dup_resp).await["code"], "ALREADY_JOINED");
+
+    // Buyer 2 claims second (last) seat -> 201.
+    let join2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/join"))
+                .header(AUTHORIZATION, format!("Bearer {buyer2_jwt}"))
+                .header("idempotency-key", format!("join2-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(join2_resp.status(), StatusCode::CREATED);
+
+    // Host tries to claim a 3rd seat -> 409 CRATE_FULL.
+    let full_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id}/join"))
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("join3-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(full_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(full_resp).await["code"], "CRATE_FULL");
+}

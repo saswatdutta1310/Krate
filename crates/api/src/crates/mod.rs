@@ -1,4 +1,5 @@
 pub mod dto;
+pub mod seats;
 
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};

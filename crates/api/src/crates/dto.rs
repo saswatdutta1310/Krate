@@ -93,3 +93,17 @@ pub struct CratePageDto {
     pub items: Vec<CrateSummaryDto>,
     pub page: PageInfoDto,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct JoinCrateRequest {
+    pub payment_method_token: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JoinCrateResponseDto {
+    #[serde(rename = "crate")]
+    pub crate_summary: CrateSummaryDto,
+    pub seat: CrateSeatDto,
+    pub order_id: Uuid,
+    pub payment_id: Uuid,
+}
