@@ -1,5 +1,7 @@
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::header::{ETAG, IF_MATCH};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
 use sqlx::{PgPool, Row};
@@ -35,6 +37,32 @@ pub struct UpdateProductRequest {
     pub summary: Option<String>,
     pub description: Option<String>,
     pub category: Option<String>,
+    pub version: Option<i32>,
+}
+
+fn parse_expected_version(
+    headers: &HeaderMap,
+    body_version: Option<i32>,
+) -> Result<Option<i32>, ApiError> {
+    if let Some(if_match) = headers.get(IF_MATCH) {
+        let raw = if_match
+            .to_str()
+            .map_err(|_| ApiError::bad_request("INVALID_IF_MATCH", "Invalid If-Match header."))?;
+        let trimmed = raw.trim().trim_matches('"');
+        let parsed = trimmed
+            .parse::<i32>()
+            .map_err(|_| ApiError::bad_request("INVALID_IF_MATCH", "Invalid If-Match version."))?;
+        return Ok(Some(parsed));
+    }
+    Ok(body_version)
+}
+
+fn with_etag(status: StatusCode, detail: ProductDetailDto) -> Result<Response, ApiError> {
+    let mut headers = HeaderMap::new();
+    let etag = HeaderValue::from_str(&format!("\"{}\"", detail.version))
+        .map_err(|_| ApiError::internal("invalid etag"))?;
+    headers.insert(ETAG, etag);
+    Ok((status, headers, Json(detail)).into_response())
 }
 
 pub async fn load_price_version(
@@ -308,7 +336,7 @@ pub async fn create_product(
     State(state): State<AppState>,
     vendor: VendorAccount,
     Json(req): Json<CreateProductRequest>,
-) -> Result<(StatusCode, Json<ProductDetailDto>), ApiError> {
+) -> Result<Response, ApiError> {
     validate_create_product(&req)?;
     let product_id = Uuid::new_v4();
 
@@ -339,15 +367,18 @@ pub async fn create_product(
     }
 
     let detail = load_product_detail(&state.pool, product_id).await?;
-    Ok((StatusCode::CREATED, Json(detail)))
+    with_etag(StatusCode::CREATED, detail)
 }
 
 pub async fn update_product(
     State(state): State<AppState>,
     vendor: VendorAccount,
     Path(product_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(req): Json<UpdateProductRequest>,
-) -> Result<Json<ProductDetailDto>, ApiError> {
+) -> Result<Response, ApiError> {
+    let expected_version = parse_expected_version(&headers, req.version)?;
+
     let existing = sqlx::query("SELECT vendor_id FROM products WHERE id = $1 AND demo_id IS NULL")
         .bind(product_id)
         .fetch_optional(&state.pool)
@@ -370,7 +401,7 @@ pub async fn update_product(
         ));
     }
 
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE products
          SET name = COALESCE($3, name),
              summary = COALESCE($4, summary),
@@ -378,7 +409,8 @@ pub async fn update_product(
              category = COALESCE($6, category),
              version = version + 1,
              updated_at = clock_timestamp()
-         WHERE id = $1 AND vendor_id = $2",
+         WHERE id = $1 AND vendor_id = $2
+           AND ($7::integer IS NULL OR version = $7)",
     )
     .bind(product_id)
     .bind(vendor.vendor_id)
@@ -386,10 +418,18 @@ pub async fn update_product(
     .bind(req.summary.as_deref().map(str::trim))
     .bind(req.description.as_deref().map(str::trim))
     .bind(req.category.as_deref().map(str::trim))
+    .bind(expected_version)
     .execute(&state.pool)
     .await
     .map_err(|_| ApiError::internal("failed to update product"))?;
 
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::conflict(
+            "VERSION_CONFLICT",
+            "Product version is stale; refresh and retry.",
+        ));
+    }
+
     let detail = load_product_detail(&state.pool, product_id).await?;
-    Ok(Json(detail))
+    with_etag(StatusCode::OK, detail)
 }
