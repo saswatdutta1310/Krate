@@ -13,8 +13,24 @@ env:
 
 jobs:
   rust:
-    name: Format, clippy and tests
+    name: Format, clippy and integration tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: stackcrate
+          POSTGRES_PASSWORD: stackcrate
+          POSTGRES_DB: stackcrate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U stackcrate -d stackcrate"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=5
+    env:
+      DATABASE_URL: postgres://stackcrate:stackcrate@localhost:5432/stackcrate
     steps:
       - uses: actions/checkout@v4
 
@@ -30,8 +46,24 @@ jobs:
       - name: Run clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Run tests
-        run: cargo test --workspace
+      - name: Run workspace unit and integration tests
+        run: cargo test --workspace -- --test-threads=1
+
+  docker:
+    name: Build production container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: stackcrate-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
   openapi:
     name: Validate OpenAPI contract
