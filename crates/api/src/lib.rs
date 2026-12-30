@@ -82,7 +82,14 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/checkout/solo", post(checkout::solo_checkout))
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
-        .route("/api/v1/checkout/orders/{orderId}", get(checkout::get_order))
+        .route(
+            "/api/v1/checkout/orders/{orderId}",
+            get(checkout::get_order),
+        )
+        .route(
+            "/api/v1/checkout/webhooks/psp",
+            post(checkout::webhooks::psp_webhook),
+        )
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))
         .with_state(state)
