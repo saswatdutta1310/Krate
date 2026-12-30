@@ -10,26 +10,36 @@ import {
 import type { components } from "@/api/schema";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { BreakItPanel } from "@/components/xray/break-it-panel";
 import { useAuth } from "@/lib/auth-context";
 import { normalizeCrateCode, type CrateDetail } from "@/lib/crate";
 import { useOptionalDemo } from "@/lib/demo-context";
 import { formatMinorMoney } from "@/lib/format";
 import { describePaymentState } from "@/lib/payment";
+import { cn } from "@/lib/utils";
 
 type OrderSummary = components["schemas"]["OrderSummary"];
 type InventoryLedgerEntry = components["schemas"]["InventoryLedgerEntry"];
 
+export type XRayTab = "timeline" | "break-it";
+
 interface XRayDrawerProps {
   open: boolean;
+  initialTab?: XRayTab;
   onClose: () => void;
 }
 
-export function XRayDrawer({ open, onClose }: XRayDrawerProps) {
+export function XRayDrawer({
+  open,
+  initialTab = "timeline",
+  onClose,
+}: XRayDrawerProps) {
   const { status: authStatus } = useAuth();
   const demo = useOptionalDemo();
   const demoSession = demo?.session ?? null;
   const location = useLocation();
 
+  const [activeTab, setActiveTab] = useState<XRayTab>(initialTab);
   const [crateDetail, setCrateDetail] = useState<CrateDetail | null>(null);
   const [orders, setOrders] = useState<OrderSummary[]>([]);
   const [ledger, setLedger] = useState<InventoryLedgerEntry[]>([]);
@@ -112,9 +122,10 @@ export function XRayDrawer({ open, onClose }: XRayDrawerProps) {
 
   useEffect(() => {
     if (open) {
+      setActiveTab(initialTab);
       void refreshData();
     }
-  }, [open, refreshData]);
+  }, [initialTab, open, refreshData]);
 
   if (!open) {
     return null;
@@ -171,7 +182,38 @@ export function XRayDrawer({ open, onClose }: XRayDrawerProps) {
           </div>
         </div>
 
+        <div className="flex items-center gap-1 border-b border-border bg-sunken px-4 py-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("timeline")}
+            className={cn(
+              "rounded-sm px-2.5 py-1 font-mono-tabular text-xs font-medium cursor-pointer",
+              activeTab === "timeline"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-ink-muted hover:text-ink",
+            )}
+          >
+            Timeline
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("break-it")}
+            className={cn(
+              "rounded-sm px-2.5 py-1 font-mono-tabular text-xs font-medium cursor-pointer",
+              activeTab === "break-it"
+                ? "bg-surface text-ink shadow-xs"
+                : "text-ink-muted hover:text-ink",
+            )}
+          >
+            Break It
+          </button>
+        </div>
+
         <div className="flex-1 space-y-5 overflow-y-auto p-4">
+          {activeTab === "break-it" ? (
+            <BreakItPanel onScenarioComplete={() => void refreshData()} />
+          ) : (
+            <>
           <section aria-label="Holds and payment states" className="space-y-2">
             <h3 className="font-mono-tabular text-xs uppercase tracking-wider text-ink-muted">
               HOLDS &amp; PAYMENT STATES
@@ -333,6 +375,8 @@ export function XRayDrawer({ open, onClose }: XRayDrawerProps) {
               </p>
             )}
           </section>
+            </>
+          )}
         </div>
       </aside>
     </div>

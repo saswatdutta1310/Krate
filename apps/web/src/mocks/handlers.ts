@@ -47,6 +47,10 @@ const PERSONA_USERS: Record<string, UserProfile> = {
 };
 
 let activeMockUser: UserProfile = DEFAULT_USER;
+const IDEMPOTENCY_STORE = new Map<
+  string,
+  { bodyHash: string; status: number; payload: unknown }
+>();
 
 export const MOCK_PRODUCTS: ProductDetail[] = [
   {
@@ -702,7 +706,25 @@ export const handlers = [
         { status: 400 },
       );
     }
-    const body = (await request.json()) as CreateCrateRequest;
+    const rawBody = await request.text();
+    const storeKey = `POST:/crates:${activeMockUser.id}:${idemKey}`;
+    const cached = IDEMPOTENCY_STORE.get(storeKey);
+    if (cached) {
+      if (cached.bodyHash !== rawBody) {
+        return HttpResponse.json(
+          problem(
+            422,
+            "IDEMPOTENCY_CONFLICT",
+            "Idempotency-Key was already used with a different request body.",
+          ),
+          { status: 422 },
+        );
+      }
+      return HttpResponse.json(cached.payload as Record<string, unknown>, {
+        status: cached.status,
+      });
+    }
+    const body = JSON.parse(rawBody) as CreateCrateRequest;
     const product = MOCK_PRODUCTS.find((p) => p.id === body.product_id);
     if (!product) {
       return HttpResponse.json(problem(404, "NOT_FOUND", "Product not found."), {
@@ -723,7 +745,7 @@ export const handlers = [
       product_id: product.id,
       product_name: product.name,
       price_version_id: product.active_price_version?.id ?? "pvr_1",
-      host_id: DEFAULT_USER.id,
+      host_id: activeMockUser.id,
       min_seats: body.min_seats,
       max_seats: body.max_seats,
       authorized_seats: 0,
@@ -737,6 +759,11 @@ export const handlers = [
       seats: [],
     };
     MOCK_CRATES.unshift(created);
+    IDEMPOTENCY_STORE.set(storeKey, {
+      bodyHash: rawBody,
+      status: 201,
+      payload: created,
+    });
     return HttpResponse.json(created, { status: 201 });
   }),
 
