@@ -13,6 +13,7 @@ import { NotFoundPage } from "@/pages/not-found-page";
 import { OrdersPage } from "@/pages/orders-page";
 import { ProductPage } from "@/pages/product-page";
 import { RegisterPage } from "@/pages/register-page";
+import { VendorStorefrontPage } from "@/pages/vendor-storefront-page";
 
 export function App() {
   return (
@@ -24,6 +25,7 @@ export function App() {
               <Route index element={<CratesPage />} />
               <Route path="catalog" element={<CatalogPage />} />
               <Route path="products/:productId" element={<ProductPage />} />
+              <Route path="vendors/:vendorId" element={<VendorStorefrontPage />} />
               <Route path="join" element={<JoinPage />} />
               <Route path="c/:code" element={<CrateDetailPage />} />
               <Route path="login" element={<LoginPage />} />
