@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::auth::guards::VendorAccount;
 use crate::error::{ApiError, FieldError};
 use crate::state::AppState;
+use domain::{Money, PriceSchedule, PriceTier};
 
 use super::{
     MoneyDto, PageInfoDto, PriceTierDto, PriceVersionDto, ProductDetailDto, ProductPageDto,
@@ -38,6 +39,23 @@ pub struct UpdateProductRequest {
     pub description: Option<String>,
     pub category: Option<String>,
     pub version: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateMoneyInput {
+    pub amount: i64,
+    pub currency: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateTierInput {
+    pub min_qty: u32,
+    pub unit_price: CreateMoneyInput,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePriceVersionRequest {
+    pub tiers: Vec<CreateTierInput>,
 }
 
 fn parse_expected_version(
@@ -429,6 +447,212 @@ pub async fn update_product(
             "Product version is stale; refresh and retry.",
         ));
     }
+
+    let detail = load_product_detail(&state.pool, product_id).await?;
+    with_etag(StatusCode::OK, detail)
+}
+
+pub async fn create_price_version(
+    State(state): State<AppState>,
+    vendor: VendorAccount,
+    Path(product_id): Path<Uuid>,
+    Json(req): Json<CreatePriceVersionRequest>,
+) -> Result<(StatusCode, Json<PriceVersionDto>), ApiError> {
+    let mut domain_tiers = Vec::with_capacity(req.tiers.len());
+    for t in &req.tiers {
+        let money = Money::try_new(t.unit_price.amount, t.unit_price.currency.trim())
+            .map_err(|e| ApiError::unprocessable("INVALID_TIER", e.to_string(), vec![]))?;
+        domain_tiers.push(PriceTier {
+            min_qty: t.min_qty,
+            unit_price: money,
+        });
+    }
+    let schedule = PriceSchedule::try_new(domain_tiers)
+        .map_err(|e| ApiError::unprocessable("INVALID_PRICE_SCHEDULE", e.to_string(), vec![]))?;
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin transaction"))?;
+
+    let product_row =
+        sqlx::query("SELECT vendor_id FROM products WHERE id = $1 AND demo_id IS NULL FOR UPDATE")
+            .bind(product_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to lock product"))?;
+
+    let Some(product_row) = product_row else {
+        return Err(ApiError::not_found(
+            "PRODUCT_NOT_FOUND",
+            "Product not found.",
+        ));
+    };
+    let owner_vendor_id: Uuid = product_row
+        .try_get("vendor_id")
+        .map_err(|_| ApiError::internal("invalid product row"))?;
+    if owner_vendor_id != vendor.vendor_id {
+        return Err(ApiError::forbidden(
+            "FORBIDDEN",
+            "Vendors may only modify their own products.",
+        ));
+    }
+
+    let next_version: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(version), 0) + 1 FROM price_versions WHERE product_id = $1",
+    )
+    .bind(product_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to compute next price version"))?;
+
+    let pv_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO price_versions (id, product_id, version, state)
+         VALUES ($1, $2, $3, 'draft')",
+    )
+    .bind(pv_id)
+    .bind(product_id)
+    .bind(next_version)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to insert price version"))?;
+
+    for tier in schedule.tiers() {
+        let min_qty = i32::try_from(tier.min_qty)
+            .map_err(|_| ApiError::unprocessable("INVALID_TIER", "min_qty overflow", vec![]))?;
+        sqlx::query(
+            "INSERT INTO price_tiers (id, price_version_id, min_qty, unit_price_amount, currency)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(pv_id)
+        .bind(min_qty)
+        .bind(tier.unit_price.amount)
+        .bind(tier.unit_price.currency.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to insert price tier"))?;
+    }
+
+    sqlx::query(
+        "UPDATE products
+         SET active_price_version_id = $2,
+             version = version + 1,
+             updated_at = clock_timestamp()
+         WHERE id = $1",
+    )
+    .bind(product_id)
+    .bind(pv_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to set active price version"))?;
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit price version"))?;
+
+    let dto = load_price_version(&state.pool, pv_id).await?;
+    Ok((StatusCode::CREATED, Json(dto)))
+}
+
+pub async fn publish_product(
+    State(state): State<AppState>,
+    vendor: VendorAccount,
+    Path(product_id): Path<Uuid>,
+) -> Result<Response, ApiError> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin transaction"))?;
+
+    let product_row = sqlx::query(
+        "SELECT vendor_id, active_price_version_id
+         FROM products
+         WHERE id = $1 AND demo_id IS NULL
+         FOR UPDATE",
+    )
+    .bind(product_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to lock product"))?;
+
+    let Some(product_row) = product_row else {
+        return Err(ApiError::not_found(
+            "PRODUCT_NOT_FOUND",
+            "Product not found.",
+        ));
+    };
+    let owner_vendor_id: Uuid = product_row
+        .try_get("vendor_id")
+        .map_err(|_| ApiError::internal("invalid product row"))?;
+    if owner_vendor_id != vendor.vendor_id {
+        return Err(ApiError::forbidden(
+            "FORBIDDEN",
+            "Vendors may only publish their own products.",
+        ));
+    }
+
+    let active_pv_id: Option<Uuid> = product_row
+        .try_get("active_price_version_id")
+        .map_err(|_| ApiError::internal("invalid product row"))?;
+    let Some(pv_id) = active_pv_id else {
+        return Err(ApiError::unprocessable(
+            "MISSING_PRICE_VERSION",
+            "Product must have a price version before publishing.",
+            vec![],
+        ));
+    };
+
+    let tier_count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM price_tiers WHERE price_version_id = $1")
+            .bind(pv_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to count price tiers"))?;
+    if tier_count == 0 {
+        return Err(ApiError::unprocessable(
+            "EMPTY_PRICE_TIERS",
+            "Price version must have at least one tier.",
+            vec![],
+        ));
+    }
+
+    let pv_state: String = sqlx::query_scalar("SELECT state FROM price_versions WHERE id = $1")
+        .bind(pv_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to read price version state"))?;
+
+    if pv_state == "draft" {
+        sqlx::query(
+            "UPDATE price_versions
+             SET state = 'published', published_at = clock_timestamp()
+             WHERE id = $1",
+        )
+        .bind(pv_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to publish price version"))?;
+    }
+
+    sqlx::query(
+        "UPDATE products
+         SET state = 'published',
+             version = version + 1,
+             updated_at = clock_timestamp()
+         WHERE id = $1",
+    )
+    .bind(product_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to publish product"))?;
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit publish"))?;
 
     let detail = load_product_detail(&state.pool, product_id).await?;
     with_etag(StatusCode::OK, detail)

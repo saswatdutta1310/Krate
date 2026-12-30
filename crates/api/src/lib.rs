@@ -48,6 +48,14 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/vendor/products/{productId}",
             axum::routing::patch(catalog::vendor::update_product),
         )
+        .route(
+            "/api/v1/vendor/products/{productId}/price-versions",
+            post(catalog::vendor::create_price_version),
+        )
+        .route(
+            "/api/v1/vendor/products/{productId}/publish",
+            post(catalog::vendor::publish_product),
+        )
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))
         .with_state(state)
