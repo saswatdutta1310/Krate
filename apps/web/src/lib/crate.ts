@@ -105,6 +105,19 @@ export function findMyActiveSeat(
   );
 }
 
+export function findMyLatestSeat(
+  crate: CratePreview | CrateDetail,
+  currentUserId?: string | null,
+): SeatSummary | null {
+  if (!currentUserId || !isCrateDetail(crate)) {
+    return null;
+  }
+  const mine = crate.seats
+    .filter((seat) => seat.user_id === currentUserId)
+    .sort((a, b) => Date.parse(b.joined_at) - Date.parse(a.joined_at));
+  return mine[0] ?? null;
+}
+
 export function buildCrateSlots(
   crate: CratePreview | CrateDetail,
   currentUserId?: string | null,

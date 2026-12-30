@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from "react-router-dom";
 import { Check, Copy, Share2 } from "lucide-react";
 import { apiClient, toApiError } from "@/api/client";
 import { CrateJoinPanel } from "@/components/crate/crate-join-panel";
+import { CrateOutcomeBanner } from "@/components/crate/crate-outcome-banner";
 import { CratePricingPanel } from "@/components/crate/crate-pricing-panel";
 import { CrateSlotGrid } from "@/components/crate/crate-slot-grid";
 import { Badge } from "@/components/ui/badge";
@@ -344,6 +345,7 @@ export function CrateDetailPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-4 lg:col-span-2">
+          <CrateOutcomeBanner crate={activeCrate} currentUserId={user?.id} />
           <div className="flex items-center justify-between">
             <h2 className="font-mono-tabular text-xs uppercase tracking-wider text-ink-muted">
               SLOT BAY (MIN {activeCrate.min_seats} / MAX {activeCrate.max_seats})
