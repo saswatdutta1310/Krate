@@ -14,6 +14,8 @@ pub mod rate_limit;
 pub mod realtime;
 pub mod state;
 
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{get, post};
 use axum::Json;
@@ -29,8 +31,36 @@ struct HealthResponse {
     status: &'static str,
 }
 
+#[derive(Serialize)]
+struct ReadyResponse {
+    status: &'static str,
+    database: &'static str,
+}
+
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok" })
+}
+
+async fn ready(State(state): State<AppState>) -> (StatusCode, Json<ReadyResponse>) {
+    match sqlx::query_scalar::<_, i32>("SELECT 1")
+        .fetch_one(&state.pool)
+        .await
+    {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(ReadyResponse {
+                status: "ready",
+                database: "ok",
+            }),
+        ),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(ReadyResponse {
+                status: "not_ready",
+                database: "error",
+            }),
+        ),
+    }
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -48,6 +78,7 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/ready", get(ready))
         .route(
             "/api/v1/catalog/products",
             get(catalog::public::list_public_products),

@@ -13,6 +13,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
 
     sqlx::migrate!("../../migrations").run(&pool).await?;
+    println!(
+        "{}",
+        serde_json::json!({ "level": "info", "event": "db.migrated" })
+    );
 
     let sample = Money::try_new(0, "USD")?;
     let _ = authorize_request_amount(&sample);
@@ -36,6 +40,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = api::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    println!(
+        "{}",
+        serde_json::json!({ "level": "info", "event": "api.listening", "addr": addr.to_string() })
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }
