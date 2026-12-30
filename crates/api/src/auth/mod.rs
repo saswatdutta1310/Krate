@@ -1,3 +1,4 @@
+pub mod guards;
 pub mod password;
 pub mod tokens;
 
@@ -618,9 +619,8 @@ pub async fn logout(
     .map_err(|_| ApiError::internal("failed to revoke refresh token family"))?;
 
     let mut resp_headers = HeaderMap::new();
-    let clear_refresh = format!(
-        "{REFRESH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/api/v1/auth; Max-Age=0"
-    );
+    let clear_refresh =
+        format!("{REFRESH_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/api/v1/auth; Max-Age=0");
     let clear_csrf = format!("{CSRF_COOKIE_NAME}=; SameSite=Lax; Path=/api/v1/auth; Max-Age=0");
     resp_headers.append(
         SET_COOKIE,
