@@ -26,6 +26,9 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route("/api/v1/auth/register", post(auth::register))
+        .route("/api/v1/auth/login", post(auth::login))
+        .route("/api/v1/auth/csrf", get(auth::csrf))
+        .route("/api/v1/auth/me", get(auth::me))
         .layer(from_fn(request_id_middleware))
         .with_state(state)
 }

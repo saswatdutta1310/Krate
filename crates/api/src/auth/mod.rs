@@ -1,19 +1,23 @@
 pub mod password;
 pub mod tokens;
 
-use axum::extract::State;
-use axum::http::header::{HeaderMap, HeaderValue, SET_COOKIE};
+use axum::extract::{FromRequestParts, State};
+use axum::http::header::{HeaderMap, HeaderValue, AUTHORIZATION, SET_COOKIE};
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::{ApiError, FieldError};
 use crate::state::AppState;
 
-use self::password::hash_password;
-use self::tokens::{generate_opaque_token, hash_refresh_token, issue_access_token};
+use self::password::{hash_password, verify_password};
+use self::tokens::{
+    decode_access_token, generate_opaque_token, hash_refresh_token, issue_access_token,
+};
 
 pub const REFRESH_COOKIE_NAME: &str = "refresh_token";
 pub const CSRF_COOKIE_NAME: &str = "csrf_token";
@@ -23,6 +27,54 @@ pub struct RegisterRequest {
     pub email: String,
     pub password: String,
     pub display_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CsrfResponse {
+    pub csrf_token: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AuthUser {
+    pub id: Uuid,
+    pub email: String,
+}
+
+impl FromRequestParts<AppState> for AuthUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let header_val = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| {
+                ApiError::unauthorized("UNAUTHORIZED", "Access token is missing or expired.")
+            })?;
+
+        let token = header_val
+            .strip_prefix("Bearer ")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| {
+                ApiError::unauthorized("UNAUTHORIZED", "Invalid authorization header.")
+            })?;
+
+        let claims = decode_access_token(token, &state.config.jwt_secret)?;
+        Ok(Self {
+            id: claims.sub,
+            email: claims.email,
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -190,4 +242,151 @@ pub async fn register(
             },
         },
     )
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response, ApiError> {
+    let email = req.email.trim().to_ascii_lowercase();
+    if email.is_empty() || req.password.is_empty() {
+        return Err(ApiError::unprocessable(
+            "VALIDATION_ERROR",
+            "Email and password are required.",
+            vec![],
+        ));
+    }
+
+    let row = sqlx::query(
+        "SELECT u.id, u.email, u.password_hash, u.display_name,
+                EXISTS(SELECT 1 FROM vendors v WHERE v.owner_user_id = u.id AND v.demo_id IS NULL) AS is_vendor
+         FROM users u
+         WHERE u.demo_id IS NULL AND u.email = $1",
+    )
+    .bind(&email)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to query user"))?;
+
+    let Some(row) = row else {
+        return Err(ApiError::unauthorized(
+            "INVALID_CREDENTIALS",
+            "Invalid email or password.",
+        ));
+    };
+
+    let password_hash: String = row
+        .try_get("password_hash")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+    if !verify_password(&req.password, &password_hash)? {
+        return Err(ApiError::unauthorized(
+            "INVALID_CREDENTIALS",
+            "Invalid email or password.",
+        ));
+    }
+
+    let user_id: Uuid = row
+        .try_get("id")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+    let display_name: String = row
+        .try_get("display_name")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+    let is_vendor: bool = row
+        .try_get("is_vendor")
+        .map_err(|_| ApiError::internal("invalid user row"))?;
+
+    let family_id = Uuid::new_v4();
+    let refresh_id = Uuid::new_v4();
+    let raw_refresh = generate_opaque_token();
+    let refresh_hash = hash_refresh_token(&raw_refresh);
+    let csrf_token = generate_opaque_token();
+
+    sqlx::query(
+        "INSERT INTO refresh_tokens (id, user_id, family_id, token_hash, expires_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp() + ($5 * INTERVAL '1 second'))",
+    )
+    .bind(refresh_id)
+    .bind(user_id)
+    .bind(family_id)
+    .bind(&refresh_hash)
+    .bind(state.config.refresh_token_ttl_seconds)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to store refresh token"))?;
+
+    let access_token = issue_access_token(
+        user_id,
+        &email,
+        &state.config.jwt_secret,
+        state.config.access_token_ttl_seconds,
+    )?;
+
+    build_auth_response(
+        StatusCode::OK,
+        &raw_refresh,
+        state.config.refresh_token_ttl_seconds,
+        &csrf_token.clone(),
+        AuthTokenResponse {
+            access_token,
+            token_type: "Bearer",
+            expires_in_seconds: state.config.access_token_ttl_seconds,
+            csrf_token,
+            user: UserProfile {
+                id: user_id,
+                email,
+                display_name,
+                is_vendor,
+            },
+        },
+    )
+}
+
+pub async fn csrf(State(state): State<AppState>) -> Result<Response, ApiError> {
+    let csrf_token = generate_opaque_token();
+    let mut headers = HeaderMap::new();
+    let csrf_cookie = format!(
+        "{CSRF_COOKIE_NAME}={csrf_token}; SameSite=Lax; Path=/api/v1/auth; Max-Age={}",
+        state.config.refresh_token_ttl_seconds
+    );
+    headers.insert(
+        SET_COOKIE,
+        HeaderValue::from_str(&csrf_cookie)
+            .map_err(|_| ApiError::internal("invalid csrf cookie"))?,
+    );
+    Ok((StatusCode::OK, headers, Json(CsrfResponse { csrf_token })).into_response())
+}
+
+pub async fn me(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+) -> Result<Json<UserProfile>, ApiError> {
+    let row = sqlx::query(
+        "SELECT u.id, u.email, u.display_name,
+                EXISTS(SELECT 1 FROM vendors v WHERE v.owner_user_id = u.id AND v.demo_id IS NULL) AS is_vendor
+         FROM users u
+         WHERE u.id = $1",
+    )
+    .bind(auth_user.id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to load user profile"))?;
+
+    let Some(row) = row else {
+        return Err(ApiError::unauthorized("UNAUTHORIZED", "User no longer exists."));
+    };
+
+    Ok(Json(UserProfile {
+        id: row
+            .try_get("id")
+            .map_err(|_| ApiError::internal("invalid user row"))?,
+        email: row
+            .try_get("email")
+            .map_err(|_| ApiError::internal("invalid user row"))?,
+        display_name: row
+            .try_get("display_name")
+            .map_err(|_| ApiError::internal("invalid user row"))?,
+        is_vendor: row
+            .try_get("is_vendor")
+            .map_err(|_| ApiError::internal("invalid user row"))?,
+    }))
 }
