@@ -7,6 +7,7 @@ use psp::{CaptureRequest, PspError, RefundRequest, VoidRequest};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::audit::record_audit_event;
 use crate::crates::{build_price_schedule, load_crate_tiers};
 use crate::error::ApiError;
 use crate::inventory::reservation::{issue_reserved_key, release_reserved_key};
@@ -133,6 +134,15 @@ pub async fn lock_filled_and_due_crates(pool: &PgPool) -> Result<Vec<Uuid>, ApiE
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| ApiError::internal("failed to lock crate"))?;
+            record_audit_event(
+                &mut tx,
+                None,
+                "crate",
+                &crate_id.to_string(),
+                "crate.locked",
+                serde_json::json!({ "state": "LOCKED", "authorized_seats": authorized_seats }),
+            )
+            .await?;
             locked_ids.push(crate_id);
         }
 
@@ -251,6 +261,15 @@ pub async fn expire_unfilled_crates(state: &AppState) -> Result<Vec<Uuid>, ApiEr
             .execute(&mut *tx)
             .await
             .map_err(|_| ApiError::internal("failed to mark crate expired"))?;
+        record_audit_event(
+            &mut tx,
+            None,
+            "crate",
+            &crate_id.to_string(),
+            "crate.expired",
+            serde_json::json!({ "state": "EXPIRED", "authorized_seats": authorized_seats }),
+        )
+        .await?;
 
         let seat_rows = sqlx::query(
             "SELECT cs.id AS seat_id, p.id AS payment_id, p.state AS payment_state, p.psp_payment_id
@@ -374,6 +393,15 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
             .execute(&mut *tx)
             .await
             .map_err(|_| ApiError::internal("failed to transition crate to CAPTURING"))?;
+            record_audit_event(
+                &mut tx,
+                None,
+                "crate",
+                &crate_id.to_string(),
+                "crate.capturing",
+                serde_json::json!({ "state": "CAPTURING" }),
+            )
+            .await?;
         }
 
         tx.commit()
@@ -668,6 +696,19 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| ApiError::internal("failed to complete crate"))?;
+                record_audit_event(
+                    &mut tx,
+                    None,
+                    "crate",
+                    &crate_id.to_string(),
+                    "crate.completed",
+                    serde_json::json!({
+                        "state": "COMPLETED",
+                        "issued_seats": issued_seat_ids.len(),
+                        "dropped_seats": dropped_seat_ids.len(),
+                    }),
+                )
+                .await?;
 
                 settled_ids.push(crate_id);
             }
@@ -720,6 +761,19 @@ pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErr
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| ApiError::internal("failed to mark crate unwinding"))?;
+                record_audit_event(
+                    &mut tx,
+                    None,
+                    "crate",
+                    &crate_id.to_string(),
+                    "crate.unwinding",
+                    serde_json::json!({
+                        "state": "UNWINDING",
+                        "refund_seats": refund_seat_ids.len(),
+                        "failed_seats": failed_seat_ids.len(),
+                    }),
+                )
+                .await?;
             }
         }
 
@@ -879,6 +933,15 @@ pub async fn unwind_failed_crates(state: &AppState) -> Result<Vec<Uuid>, ApiErro
                 .execute(&mut *tx)
                 .await
                 .map_err(|_| ApiError::internal("failed to mark crate failed"))?;
+                record_audit_event(
+                    &mut tx,
+                    None,
+                    "crate",
+                    &crate_id.to_string(),
+                    "crate.failed",
+                    serde_json::json!({ "state": "FAILED" }),
+                )
+                .await?;
 
                 failed_crate_ids.push(crate_id);
             }

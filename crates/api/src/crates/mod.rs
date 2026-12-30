@@ -13,6 +13,7 @@ use domain::{CrateConfig, Money, PriceSchedule, PriceTier};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use crate::audit::record_audit_event;
 use crate::auth::AuthUser;
 use crate::catalog::{MoneyDto, PageInfoDto, PriceTierDto};
 use crate::checkout::generate_crate_code;
@@ -409,6 +410,20 @@ pub async fn create_crate(
     }
 
     let detail = load_crate_detail(&mut tx, crate_id).await?;
+    record_audit_event(
+        &mut tx,
+        Some(auth_user.id),
+        "crate",
+        &crate_id.to_string(),
+        "crate.created",
+        serde_json::json!({
+            "state": detail.state,
+            "version": detail.version,
+            "min_seats": detail.min_seats,
+            "max_seats": detail.max_seats,
+        }),
+    )
+    .await?;
     let payload = complete_idempotent(
         &mut tx,
         auth_user.id,

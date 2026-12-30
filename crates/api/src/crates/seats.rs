@@ -9,6 +9,7 @@ use psp::{AuthorizeRequest, PspError, VoidRequest};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use crate::audit::record_audit_event;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::idempotency::{
@@ -185,6 +186,19 @@ pub(crate) async fn claim_seat_tx(
         .execute(&mut *conn)
         .await
         .map_err(|_| ApiError::internal("failed to bump crate version"))?;
+
+    record_audit_event(
+        conn,
+        Some(user_id),
+        "crate",
+        &crate_id.to_string(),
+        "seat.claimed",
+        serde_json::json!({
+            "seat_id": seat_id,
+            "payment_id": payment_id,
+        }),
+    )
+    .await?;
 
     Ok(ClaimedSeat {
         seat_id,
@@ -522,12 +536,34 @@ pub async fn join_crate(
             .execute(&mut *tx2)
             .await
             .map_err(|_| ApiError::internal("failed to lock full crate"))?;
+        record_audit_event(
+            &mut tx2,
+            Some(auth_user.id),
+            "crate",
+            &crate_id.to_string(),
+            "crate.locked",
+            serde_json::json!({ "state": "LOCKED", "authorized_seats": authorized_seats }),
+        )
+        .await?;
     } else {
         sqlx::query("UPDATE crates SET version = version + 1 WHERE id = $1")
             .bind(crate_id)
             .execute(&mut *tx2)
             .await
             .map_err(|_| ApiError::internal("failed to bump crate version"))?;
+        record_audit_event(
+            &mut tx2,
+            Some(auth_user.id),
+            "crate",
+            &crate_id.to_string(),
+            "seat.authorized",
+            serde_json::json!({
+                "seat_id": claimed.seat_id,
+                "payment_id": claimed.payment_id,
+                "authorized_seats": authorized_seats,
+            }),
+        )
+        .await?;
     }
 
     let response_dto = load_join_response(
@@ -667,6 +703,16 @@ pub async fn leave_seat(
         .await
         .map_err(|_| ApiError::internal("failed to bump crate version"))?;
 
+    record_audit_event(
+        &mut tx1,
+        Some(auth_user.id),
+        "crate",
+        &crate_id.to_string(),
+        "seat.left",
+        serde_json::json!({ "seat_id": seat_id, "payment_id": payment_id }),
+    )
+    .await?;
+
     tx1.commit()
         .await
         .map_err(|_| ApiError::internal("failed to commit leave tx"))?;
@@ -787,6 +833,16 @@ pub async fn cancel_crate(
         .execute(&mut *tx1)
         .await
         .map_err(|_| ApiError::internal("failed to cancel crate"))?;
+
+    record_audit_event(
+        &mut tx1,
+        Some(auth_user.id),
+        "crate",
+        &crate_id.to_string(),
+        "crate.cancelled",
+        serde_json::json!({ "state": "CANCELLED" }),
+    )
+    .await?;
 
     let seat_rows = sqlx::query(
         "SELECT cs.id AS seat_id, p.id AS payment_id, p.state AS payment_state, p.psp_payment_id
