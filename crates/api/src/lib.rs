@@ -42,6 +42,15 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
         .route(
+            "/api/v1/catalog/products",
+            get(catalog::public::list_public_products),
+        )
+        .route(
+            "/api/v1/catalog/products/{productId}",
+            get(catalog::public::get_public_product),
+        )
+        .route("/api/v1/search", get(catalog::public::search_products))
+        .route(
             "/api/v1/vendor/products",
             get(catalog::vendor::list_vendor_products).post(catalog::vendor::create_product),
         )

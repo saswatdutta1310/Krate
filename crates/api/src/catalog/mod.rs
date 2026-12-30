@@ -1,3 +1,4 @@
+pub mod public;
 pub mod vendor;
 
 use serde::Serialize;
