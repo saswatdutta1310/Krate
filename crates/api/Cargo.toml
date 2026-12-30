@@ -4,12 +4,16 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+argon2 = "0.5"
 axum = "0.8"
 domain = { path = "../domain" }
 http = "1"
+jsonwebtoken = "9"
 psp = { path = "../psp" }
+rand = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "migrate", "uuid"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
-uuid = { version = "1", features = ["v4"] }
+uuid = { version = "1", features = ["v4", "serde"] }
