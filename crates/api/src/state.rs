@@ -24,10 +24,8 @@ impl AppState {
     }
 
     pub fn with_psp(pool: PgPool, config: Config, psp: Arc<dyn PaymentProvider>) -> Self {
-        let auth_rate_limiter = RateLimiter::new(
-            config.auth_rate_limit_per_minute,
-            Duration::from_secs(60),
-        );
+        let auth_rate_limiter =
+            RateLimiter::new(config.auth_rate_limit_per_minute, Duration::from_secs(60));
         Self {
             pool,
             config,

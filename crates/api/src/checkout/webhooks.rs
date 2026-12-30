@@ -29,9 +29,8 @@ pub async fn psp_webhook(
             ApiError::unauthorized("MISSING_SIGNATURE", "Missing X-PSP-Signature header.")
         })?;
 
-    verify_webhook_signature(&state.config.psp_webhook_secret, sig_header, &body).map_err(|_| {
-        ApiError::unauthorized("INVALID_SIGNATURE", "Invalid webhook signature.")
-    })?;
+    verify_webhook_signature(&state.config.psp_webhook_secret, sig_header, &body)
+        .map_err(|_| ApiError::unauthorized("INVALID_SIGNATURE", "Invalid webhook signature."))?;
 
     let payload: WebhookPayload = serde_json::from_slice(&body)
         .map_err(|_| ApiError::bad_request("INVALID_WEBHOOK", "Malformed webhook JSON payload."))?;
@@ -159,10 +158,7 @@ pub async fn psp_webhook(
                 }
             }
             ProviderPaymentStatus::Refunded => {
-                if matches!(
-                    current_state.as_str(),
-                    "CAPTURED" | "REFUNDING" | "UNKNOWN"
-                ) {
+                if matches!(current_state.as_str(), "CAPTURED" | "REFUNDING" | "UNKNOWN") {
                     sqlx::query(
                         "UPDATE payments SET state = 'REFUNDED', updated_at = clock_timestamp() WHERE id = $1",
                     )

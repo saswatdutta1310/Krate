@@ -121,7 +121,9 @@ pub async fn reconcile_unknown_payments(state: &AppState) -> Result<usize, ApiEr
                 .bind(&provider_payment.psp_payment_id)
                 .execute(&state.pool)
                 .await
-                .map_err(|_| ApiError::internal("failed to update reconciled authorized payment"))?;
+                .map_err(|_| {
+                    ApiError::internal("failed to update reconciled authorized payment")
+                })?;
 
                 if max_seats == 1 {
                     if let Ok(captured) = state

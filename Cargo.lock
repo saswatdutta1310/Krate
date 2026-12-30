@@ -55,6 +55,7 @@ dependencies = [
  "http",
  "http-body-util",
  "jsonwebtoken",
+ "mock-psp",
  "psp",
  "rand 0.8.8",
  "serde",
