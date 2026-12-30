@@ -134,9 +134,11 @@ export function BreakItPanel({ onScenarioComplete }: BreakItPanelProps) {
         }));
       } else if (id === "stale-version") {
         const res = await apiClient.PATCH("/vendor/products/{productId}", {
-          params: { path: { productId: "prd_01JX8100000000000000000001" } },
+          params: {
+            path: { productId: "prd_01JX8100000000000000000001" },
+          },
+          headers: { "If-Match": "v0" },
           body: {
-            version: 0,
             summary: "Stale write test",
           },
         });
