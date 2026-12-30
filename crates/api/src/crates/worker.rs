@@ -1,9 +1,13 @@
 use domain::crate_sm::IN_FLIGHT_GRACE_SECONDS;
-use domain::{CrateEvent, CrateState};
-use psp::VoidRequest;
+use domain::{
+    decide_partial_capture, CaptureDecision, CaptureOutcome, CrateEvent, CrateState, Money,
+    SeatCaptureResult,
+};
+use psp::{CaptureRequest, PspError, VoidRequest};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use crate::crates::{build_price_schedule, load_crate_tiers};
 use crate::error::ApiError;
 use crate::inventory::reservation::release_reserved_key;
 use crate::state::AppState;
@@ -333,4 +337,334 @@ pub async fn expire_unfilled_crates(state: &AppState) -> Result<Vec<Uuid>, ApiEr
     }
 
     Ok(expired_ids)
+}
+
+pub async fn capture_locked_crates(state: &AppState) -> Result<Vec<Uuid>, ApiError> {
+    // 1. Transition LOCKED crates to CAPTURING.
+    let locked_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM crates WHERE demo_id IS NULL AND state = 'LOCKED' ORDER BY id ASC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to query locked crates"))?;
+
+    for crate_id in locked_ids {
+        let mut tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|_| ApiError::internal("failed to begin start capture tx"))?;
+
+        let row = sqlx::query(
+            "SELECT state FROM crates WHERE id = $1 AND state = 'LOCKED' FOR UPDATE SKIP LOCKED",
+        )
+        .bind(crate_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to lock crate for capture"))?;
+
+        if row.is_some() {
+            CrateState::Locked
+                .transition(CrateEvent::StartCapture)
+                .map_err(|e| ApiError::internal(format!("invalid transition: {e}")))?;
+            sqlx::query(
+                "UPDATE crates SET state = 'CAPTURING', version = version + 1 WHERE id = $1",
+            )
+            .bind(crate_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::internal("failed to transition crate to CAPTURING"))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("failed to commit start capture tx"))?;
+    }
+
+    // 2. Process all CAPTURING crates (including any resumed after a worker restart).
+    let capturing_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM crates WHERE demo_id IS NULL AND state = 'CAPTURING' ORDER BY id ASC LIMIT 50",
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to query capturing crates"))?;
+
+    let mut settled_ids = Vec::new();
+
+    for crate_id in capturing_ids {
+        let mut conn = state
+            .pool
+            .acquire()
+            .await
+            .map_err(|_| ApiError::internal("failed to acquire db connection"))?;
+
+        let crate_row = sqlx::query(
+            "SELECT min_seats, price_version_id FROM crates WHERE id = $1 AND state = 'CAPTURING'",
+        )
+        .bind(crate_id)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(|_| ApiError::internal("failed to load capturing crate"))?;
+
+        let Some(crate_row) = crate_row else {
+            continue;
+        };
+        let min_seats: i32 = crate_row
+            .try_get("min_seats")
+            .map_err(|_| ApiError::internal("invalid crate row"))?;
+        let price_version_id: Uuid = crate_row
+            .try_get("price_version_id")
+            .map_err(|_| ApiError::internal("invalid crate row"))?;
+
+        let tiers = load_crate_tiers(&mut conn, price_version_id).await?;
+        let schedule = build_price_schedule(&tiers)?;
+
+        let seat_rows = sqlx::query(
+            "SELECT cs.id AS seat_id, o.id AS order_id, o.authorized_amount,
+                    trim(o.currency) AS currency, p.id AS payment_id,
+                    p.state AS payment_state, p.psp_payment_id
+             FROM crate_seats cs
+             JOIN orders o ON o.seat_id = cs.id
+             JOIN payments p ON p.order_id = o.id
+             WHERE cs.crate_id = $1 AND cs.status = 'ACTIVE'
+             ORDER BY cs.joined_at ASC, cs.id ASC",
+        )
+        .bind(crate_id)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(|_| ApiError::internal("failed to load capturing seats"))?;
+
+        if seat_rows.is_empty() {
+            continue;
+        }
+
+        let locked_count = u32::try_from(seat_rows.len()).unwrap_or(1);
+        let final_unit_price = schedule
+            .price_for_seats(locked_count)
+            .map_err(|e| ApiError::internal(format!("failed to compute final price: {e}")))?;
+
+        drop(conn);
+
+        // Capture each AUTHORIZED / CAPTURING seat outside any open transaction.
+        let mut all_resolved = true;
+        let mut seat_results = Vec::with_capacity(seat_rows.len());
+
+        for srow in &seat_rows {
+            let seat_id: Uuid = srow
+                .try_get("seat_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let order_id: Uuid = srow
+                .try_get("order_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let authorized_amount: i64 = srow
+                .try_get("authorized_amount")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let currency: String = srow
+                .try_get("currency")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let payment_id: Uuid = srow
+                .try_get("payment_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let payment_state: String = srow
+                .try_get("payment_state")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+            let psp_payment_id: Option<String> = srow
+                .try_get("psp_payment_id")
+                .map_err(|_| ApiError::internal("invalid seat row"))?;
+
+            let auth_money = Money::try_new(authorized_amount, &currency)
+                .map_err(|e| ApiError::internal(format!("invalid money: {e}")))?;
+
+            let outcome = match payment_state.as_str() {
+                "CAPTURED" => CaptureOutcome::Captured,
+                "FAILED" => CaptureOutcome::Failed,
+                "AUTHORIZED" | "CAPTURING" => {
+                    sqlx::query(
+                        "UPDATE payments SET state = 'CAPTURING', updated_at = clock_timestamp()
+                         WHERE id = $1 AND state = 'AUTHORIZED'",
+                    )
+                    .bind(payment_id)
+                    .execute(&state.pool)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to mark payment capturing"))?;
+
+                    let Some(psp_id) = psp_payment_id else {
+                        sqlx::query(
+                            "UPDATE payments SET state = 'FAILED', updated_at = clock_timestamp()
+                             WHERE id = $1",
+                        )
+                        .bind(payment_id)
+                        .execute(&state.pool)
+                        .await
+                        .map_err(|_| ApiError::internal("failed to fail missing psp id"))?;
+                        seat_results.push(SeatCaptureResult {
+                            seat_id: seat_id.to_string(),
+                            authorized_amount: auth_money,
+                            outcome: CaptureOutcome::Failed,
+                        });
+                        continue;
+                    };
+
+                    let cap_res = state
+                        .psp
+                        .capture(CaptureRequest {
+                            psp_payment_id: psp_id,
+                            amount: final_unit_price.clone(),
+                            idempotency_key: format!("capture:{payment_id}"),
+                        })
+                        .await;
+
+                    match cap_res {
+                        Ok(captured) => {
+                            let cap_amt = captured
+                                .captured_amount
+                                .map(|m| m.amount)
+                                .unwrap_or(final_unit_price.amount);
+                            let mut tx = state.pool.begin().await.map_err(|_| {
+                                ApiError::internal("failed to begin capture save tx")
+                            })?;
+                            sqlx::query(
+                                "UPDATE payments
+                                 SET state = 'CAPTURED', captured_amount = $2, updated_at = clock_timestamp()
+                                 WHERE id = $1",
+                            )
+                            .bind(payment_id)
+                            .bind(cap_amt)
+                            .execute(&mut *tx)
+                            .await
+                            .map_err(|_| ApiError::internal("failed to save captured payment"))?;
+                            sqlx::query("UPDATE orders SET final_amount = $2 WHERE id = $1")
+                                .bind(order_id)
+                                .bind(cap_amt)
+                                .execute(&mut *tx)
+                                .await
+                                .map_err(|_| {
+                                    ApiError::internal("failed to save order final_amount")
+                                })?;
+                            tx.commit().await.map_err(|_| {
+                                ApiError::internal("failed to commit capture save tx")
+                            })?;
+                            CaptureOutcome::Captured
+                        }
+                        Err(PspError::Declined(_)) => {
+                            sqlx::query(
+                                "UPDATE payments SET state = 'FAILED', updated_at = clock_timestamp()
+                                 WHERE id = $1",
+                            )
+                            .bind(payment_id)
+                            .execute(&state.pool)
+                            .await
+                            .map_err(|_| ApiError::internal("failed to mark capture failed"))?;
+                            CaptureOutcome::Failed
+                        }
+                        Err(_) => {
+                            sqlx::query(
+                                "UPDATE payments SET state = 'UNKNOWN', updated_at = clock_timestamp()
+                                 WHERE id = $1",
+                            )
+                            .bind(payment_id)
+                            .execute(&state.pool)
+                            .await
+                            .map_err(|_| ApiError::internal("failed to mark capture unknown"))?;
+                            all_resolved = false;
+                            continue;
+                        }
+                    }
+                }
+                _ => {
+                    all_resolved = false;
+                    continue;
+                }
+            };
+
+            seat_results.push(SeatCaptureResult {
+                seat_id: seat_id.to_string(),
+                authorized_amount: auth_money,
+                outcome,
+            });
+        }
+
+        if !all_resolved {
+            continue;
+        }
+
+        let min_u32 = u32::try_from(min_seats).unwrap_or(1);
+        let decision = decide_partial_capture(min_u32, &schedule, &seat_results)
+            .map_err(|e| ApiError::internal(format!("capture policy error: {e}")))?;
+
+        let mut tx = state
+            .pool
+            .begin()
+            .await
+            .map_err(|_| ApiError::internal("failed to begin settle crate tx"))?;
+
+        let locked_state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM crates WHERE id = $1 AND state = 'CAPTURING' FOR UPDATE SKIP LOCKED",
+        )
+        .bind(crate_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to lock capturing crate"))?;
+
+        if locked_state.is_none() {
+            tx.commit()
+                .await
+                .map_err(|_| ApiError::internal("failed to commit skipped settle tx"))?;
+            continue;
+        }
+
+        match decision {
+            CaptureDecision::Complete {
+                issued_seat_ids,
+                dropped_seat_ids,
+                ..
+            } => {
+                CrateState::Capturing
+                    .transition(CrateEvent::CapturesResolved {
+                        captured_seats: u32::try_from(issued_seat_ids.len()).unwrap_or(0),
+                        min_seats: min_u32,
+                    })
+                    .map_err(|e| ApiError::internal(format!("invalid transition: {e}")))?;
+
+                for dropped_str in &dropped_seat_ids {
+                    let dropped_id = Uuid::parse_str(dropped_str)
+                        .map_err(|_| ApiError::internal("invalid dropped seat id"))?;
+                    sqlx::query(
+                        "UPDATE crate_seats
+                         SET status = 'DROPPED', license_key_id = NULL, left_at = clock_timestamp()
+                         WHERE id = $1",
+                    )
+                    .bind(dropped_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|_| ApiError::internal("failed to drop failed capture seat"))?;
+                    release_reserved_key(
+                        &mut tx,
+                        dropped_id,
+                        &format!("capture-fail:{dropped_id}"),
+                    )
+                    .await?;
+                }
+
+                sqlx::query(
+                    "UPDATE crates SET state = 'COMPLETED', version = version + 1 WHERE id = $1",
+                )
+                .bind(crate_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| ApiError::internal("failed to complete crate"))?;
+
+                settled_ids.push(crate_id);
+            }
+            CaptureDecision::Unwind { .. } => {
+                // Handled in unwind commit.
+            }
+        }
+
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("failed to commit settle crate tx"))?;
+    }
+
+    Ok(settled_ids)
 }
