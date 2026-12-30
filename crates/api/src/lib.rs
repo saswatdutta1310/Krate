@@ -116,6 +116,10 @@ pub fn build_router(state: AppState) -> Router {
             get(realtime::stream_crate_events),
         )
         .route("/api/v1/demo/sessions", post(demo::create_demo_session))
+        .route(
+            "/api/v1/demo/sessions/{demoId}/personas/switch",
+            post(demo::switch_demo_persona),
+        )
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(
             "/api/v1/checkout/orders/{orderId}",

@@ -1,13 +1,14 @@
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
-use sqlx::PgConnection;
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 use crate::audit::record_audit_event_scoped;
 use crate::auth::tokens::issue_scoped_access_token;
+use crate::auth::AuthUser;
 use crate::checkout::generate_crate_code;
 use crate::error::ApiError;
 use crate::inventory::crypto::encrypt_license_key;
@@ -316,4 +317,86 @@ pub async fn create_demo_session(State(state): State<AppState>) -> Result<Respon
         }),
     )
         .into_response())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchPersonaRequest {
+    pub persona: String,
+}
+
+pub(crate) fn require_demo_scope(auth_user: &AuthUser, demo_id: Uuid) -> Result<(), ApiError> {
+    if auth_user.demo_id != Some(demo_id) {
+        return Err(ApiError::forbidden(
+            "DEMO_SCOPE_FORBIDDEN",
+            "Token is not authorized for this demo session.",
+        ));
+    }
+    Ok(())
+}
+
+pub async fn switch_demo_persona(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(demo_id): Path<Uuid>,
+    Json(req): Json<SwitchPersonaRequest>,
+) -> Result<Json<DemoPersonaDto>, ApiError> {
+    require_demo_scope(&auth_user, demo_id)?;
+
+    let role = req.persona.trim().to_ascii_lowercase();
+    let email = match role.as_str() {
+        "host" => "demo-host@stackcrate.demo",
+        "buyer_1" => "demo-buyer-1@stackcrate.demo",
+        "buyer_2" => "demo-buyer-2@stackcrate.demo",
+        _ => {
+            return Err(ApiError::unprocessable(
+                "INVALID_PERSONA",
+                "Persona must be one of: host, buyer_1, buyer_2.",
+                vec![],
+            ));
+        }
+    };
+
+    let row = sqlx::query(
+        "SELECT id, email, display_name
+         FROM users
+         WHERE demo_id = $1 AND email = $2",
+    )
+    .bind(demo_id)
+    .bind(email)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to load demo persona"))?;
+
+    let Some(row) = row else {
+        return Err(ApiError::not_found(
+            "DEMO_NOT_FOUND",
+            "Demo session or persona not found.",
+        ));
+    };
+
+    let user_id: Uuid = row
+        .try_get("id")
+        .map_err(|_| ApiError::internal("invalid demo user row"))?;
+    let email_str: String = row
+        .try_get("email")
+        .map_err(|_| ApiError::internal("invalid demo user row"))?;
+    let display_name: String = row
+        .try_get("display_name")
+        .map_err(|_| ApiError::internal("invalid demo user row"))?;
+
+    let access_token = issue_scoped_access_token(
+        user_id,
+        &email_str,
+        Some(demo_id),
+        &state.config.jwt_secret,
+        DEMO_TTL_SECONDS,
+    )?;
+
+    Ok(Json(DemoPersonaDto {
+        role,
+        user_id,
+        email: email_str,
+        display_name,
+        access_token,
+    }))
 }
