@@ -1,7 +1,7 @@
 use domain::Money;
 
 fn service_label() -> String {
-    let zero = Money::new(0, "USD");
+    let zero = Money::try_new(0, "USD").unwrap_or_else(|_| unreachable!());
     format!("stackcrate-mock-psp ({})", zero.currency)
 }
 
