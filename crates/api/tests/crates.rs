@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use api::auth::tokens::issue_access_token;
 use api::build_router;
 use api::config::Config;
 use api::state::AppState;
@@ -17,7 +20,7 @@ async fn setup() -> Option<(PgPool, AppState)> {
         return None;
     };
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(25)
         .connect(&url)
         .await
         .expect("connect to DATABASE_URL");
@@ -796,4 +799,165 @@ async fn abandoned_seat_holds_expire_and_free_seat_and_key() {
         .await
         .expect("resp");
     assert_eq!(join_resp.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn hundred_concurrent_claims_for_last_seat_exactly_one_wins() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let jwt_secret = state.config.jwt_secret.clone();
+    let app = build_router(state);
+    let (host_id, host_jwt) = register_user(&app, "contend-host").await;
+    let (_, first_buyer_jwt) = register_user(&app, "contend-first").await;
+
+    let product_id = seed_product_with_tiers(&pool, host_id, &[(1, 4500), (2, 3500)], 10).await;
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("cnt-create-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "product_id": product_id,
+                        "min_seats": 1,
+                        "max_seats": 2,
+                        "duration_hours": 24
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let crate_id_str = body_json(create_resp).await["id"]
+        .as_str()
+        .expect("id")
+        .to_string();
+    let crate_id = Uuid::parse_str(&crate_id_str).expect("uuid");
+
+    // Claim the first seat so only 1 seat (the last seat) remains.
+    let first_join = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/crates/{crate_id_str}/join"))
+                .header(AUTHORIZATION, format!("Bearer {first_buyer_jwt}"))
+                .header("idempotency-key", format!("cnt-first-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(first_join.status(), StatusCode::CREATED);
+
+    // Seed 100 contending users and mint their JWTs.
+    let contender_count = 100usize;
+    let tag = Uuid::new_v4().simple().to_string();
+    let mut user_ids = Vec::with_capacity(contender_count);
+    let mut emails = Vec::with_capacity(contender_count);
+    let mut display_names = Vec::with_capacity(contender_count);
+    for i in 0..contender_count {
+        user_ids.push(Uuid::new_v4());
+        emails.push(format!("contend-{tag}-{i}@example.com"));
+        display_names.push(format!("Contender {i}"));
+    }
+
+    sqlx::query(
+        "INSERT INTO users (id, email, password_hash, display_name)
+         SELECT id, email, 'test-hash', display_name
+         FROM UNNEST($1::uuid[], $2::text[], $3::text[]) AS t(id, email, display_name)",
+    )
+    .bind(&user_ids)
+    .bind(&emails)
+    .bind(&display_names)
+    .execute(&pool)
+    .await
+    .expect("insert 100 contenders");
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(contender_count));
+    let mut join_set = tokio::task::JoinSet::new();
+
+    for i in 0..contender_count {
+        let jwt = issue_access_token(user_ids[i], &emails[i], &jwt_secret, 900).expect("jwt");
+        let app_clone = app.clone();
+        let crate_id_clone = crate_id_str.clone();
+        let barrier_clone = Arc::clone(&barrier);
+
+        join_set.spawn(async move {
+            barrier_clone.wait().await;
+            let resp = app_clone
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(format!("/api/v1/crates/{crate_id_clone}/join"))
+                        .header(AUTHORIZATION, format!("Bearer {jwt}"))
+                        .header("idempotency-key", format!("cnt-{i}-{}", Uuid::new_v4()))
+                        .header(CONTENT_TYPE, "application/json")
+                        .body(Body::from(
+                            json!({ "payment_method_token": "pm_tok_visa_4242" }).to_string(),
+                        ))
+                        .expect("req"),
+                )
+                .await
+                .expect("resp");
+            resp.status()
+        });
+    }
+
+    let mut created = 0usize;
+    let mut conflicts = 0usize;
+    let mut other_statuses = Vec::new();
+    while let Some(res) = join_set.join_next().await {
+        let status = res.expect("task");
+        if status == StatusCode::CREATED {
+            created += 1;
+        } else if status == StatusCode::CONFLICT {
+            conflicts += 1;
+        } else {
+            other_statuses.push(status);
+        }
+    }
+
+    assert!(
+        other_statuses.is_empty(),
+        "unexpected statuses: {other_statuses:?}"
+    );
+    assert_eq!(created, 1, "exactly one contender must win the last seat");
+    assert_eq!(conflicts, 99, "99 contenders must receive 409 Conflict");
+
+    let active_seats: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM crate_seats WHERE crate_id = $1 AND status = 'ACTIVE'",
+    )
+    .bind(crate_id)
+    .fetch_one(&pool)
+    .await
+    .expect("active seats");
+    assert_eq!(active_seats, 2);
+
+    let reserved_keys: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM license_keys WHERE product_id = $1 AND state = 'RESERVED'",
+    )
+    .bind(product_id)
+    .fetch_one(&pool)
+    .await
+    .expect("reserved keys");
+    assert_eq!(reserved_keys, 2);
+
+    let crate_state: String = sqlx::query_scalar("SELECT state FROM crates WHERE id = $1")
+        .bind(crate_id)
+        .fetch_one(&pool)
+        .await
+        .expect("crate state");
+    assert_eq!(crate_state, "LOCKED");
 }
