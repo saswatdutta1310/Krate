@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::crate_sm::CrateState;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DomainError {
     InvalidCurrency(String),
@@ -26,6 +28,11 @@ pub enum DomainError {
     SeatCountBelowFirstTier {
         seats: u32,
         first_min_qty: u32,
+    },
+    InvalidCrateConfig(&'static str),
+    InvalidCrateTransition {
+        from: CrateState,
+        event: &'static str,
     },
 }
 
@@ -66,6 +73,10 @@ impl fmt::Display for DomainError {
                     f,
                     "seat count ({seats}) is below first tier min_qty ({first_min_qty})"
                 )
+            }
+            Self::InvalidCrateConfig(msg) => write!(f, "invalid crate config: {msg}"),
+            Self::InvalidCrateTransition { from, event } => {
+                write!(f, "invalid crate transition from {from:?} on {event}")
             }
         }
     }
