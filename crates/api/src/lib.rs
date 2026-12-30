@@ -95,6 +95,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/crates/{crateId}", get(crates::get_crate_detail))
         .route(
+            "/api/v1/crates/{crateId}/audit",
+            get(audit::list_crate_audit_events),
+        )
+        .route(
             "/api/v1/crates/{crateId}/join",
             post(crates::seats::join_crate),
         )

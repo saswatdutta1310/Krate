@@ -1,8 +1,14 @@
+use axum::extract::{Path, State};
+use axum::Json;
+use serde::Serialize;
 use serde_json::{Map, Value};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+use crate::auth::AuthUser;
+use crate::crates::load_crate_detail;
 use crate::error::ApiError;
+use crate::state::AppState;
 
 fn is_sensitive_key(key: &str) -> bool {
     let lower = key.to_ascii_lowercase();
@@ -95,6 +101,88 @@ pub async fn record_audit_event(
     .map_err(|_| ApiError::internal("failed to record audit event"))?;
 
     Ok(())
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditEventDto {
+    pub id: i64,
+    pub actor_user_id: Option<Uuid>,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub action: String,
+    pub metadata: Value,
+    pub created_at: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AuditTimelineDto {
+    pub items: Vec<AuditEventDto>,
+}
+
+pub async fn list_crate_audit_events(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(crate_id): Path<Uuid>,
+) -> Result<Json<AuditTimelineDto>, ApiError> {
+    let mut conn = state
+        .pool
+        .acquire()
+        .await
+        .map_err(|_| ApiError::internal("failed to acquire db connection"))?;
+
+    let detail = load_crate_detail(&mut conn, crate_id).await?;
+    let is_member =
+        detail.host_id == auth_user.id || detail.seats.iter().any(|s| s.user_id == auth_user.id);
+    if !is_member {
+        return Err(ApiError::forbidden(
+            "FORBIDDEN",
+            "You do not have access to this crate's audit timeline.",
+        ));
+    }
+
+    let rows = sqlx::query(
+        "SELECT id, actor_user_id, entity_type, entity_id, action, metadata,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS created_at
+         FROM audit_events
+         WHERE demo_id IS NULL AND entity_type = 'crate' AND entity_id = $1
+         ORDER BY id ASC",
+    )
+    .bind(crate_id.to_string())
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(|_| ApiError::internal("failed to load crate audit events"))?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let raw_meta: Value = row
+                .try_get("metadata")
+                .map_err(|_| ApiError::internal("invalid audit row"))?;
+            Ok(AuditEventDto {
+                id: row
+                    .try_get("id")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+                actor_user_id: row
+                    .try_get("actor_user_id")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+                entity_type: row
+                    .try_get("entity_type")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+                entity_id: row
+                    .try_get("entity_id")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+                action: row
+                    .try_get("action")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+                metadata: redact_json_value(raw_meta),
+                created_at: row
+                    .try_get("created_at")
+                    .map_err(|_| ApiError::internal("invalid audit row"))?,
+            })
+        })
+        .collect::<Result<Vec<_>, ApiError>>()?;
+
+    Ok(Json(AuditTimelineDto { items }))
 }
 
 #[cfg(test)]
