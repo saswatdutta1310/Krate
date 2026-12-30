@@ -104,6 +104,11 @@ All measurements below are taken directly from [`load/search.md`](load/search.md
 - **Double-sold key check** (`load/verify_no_double_sold_keys.sql`): `keys_with_multiple_seats = 0`, `keys_issued_multiple_times = 0`
 - **k6 load scripts** (`load/search_load.js`, `load/seat_claim_load.js`): not executed locally (`k6` binary not installed in this environment)
 
+## Failure Lab & Honest Limitations
+
+- **Failure Lab:** Open the **Try the demo** crate, click **X-Ray**, and switch to **Break It** to run live idempotency replay, body mismatch (`422`), seat contention (`409`), and stale-version (`409`) scenarios against the real API. See [docs/FAILURE_LAB.md](docs/FAILURE_LAB.md) for the full guide.
+- **Honest limitations:** Payments use an in-process mock PSP (`crates/mock-psp`), all vendors and license keys are fictional, and real payouts, email, reviews, carts, and mobile apps are out of scope ([docs/SPEC.md](docs/SPEC.md)).
+
 ## Further Documentation
 
 - [System Architecture](docs/ARCHITECTURE.md)
