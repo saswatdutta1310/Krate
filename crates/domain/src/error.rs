@@ -39,6 +39,11 @@ pub enum DomainError {
         from: PaymentState,
         event: &'static str,
     },
+    EmptyCaptureSeats,
+    ChargedExceedsAuthorized {
+        charged: i64,
+        authorized: i64,
+    },
 }
 
 impl fmt::Display for DomainError {
@@ -85,6 +90,16 @@ impl fmt::Display for DomainError {
             }
             Self::InvalidPaymentTransition { from, event } => {
                 write!(f, "invalid payment transition from {from:?} on {event}")
+            }
+            Self::EmptyCaptureSeats => write!(f, "capture decision requires at least one seat"),
+            Self::ChargedExceedsAuthorized {
+                charged,
+                authorized,
+            } => {
+                write!(
+                    f,
+                    "charged amount ({charged}) exceeds authorized ceiling ({authorized})"
+                )
             }
         }
     }
