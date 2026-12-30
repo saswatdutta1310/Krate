@@ -6,3 +6,8 @@ edition = "2021"
 [dependencies]
 domain = { path = "../domain" }
 psp = { path = "../psp" }
+
+[dev-dependencies]
+sqlx = { version = "0.8", features = ["postgres", "runtime-tokio", "migrate", "uuid"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+uuid = { version = "1", features = ["v4"] }
