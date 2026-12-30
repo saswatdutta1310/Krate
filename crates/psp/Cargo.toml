@@ -4,4 +4,9 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+async-trait = "0.1"
 domain = { path = "../domain" }
+hex = "0.4"
+hmac = "0.12"
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
