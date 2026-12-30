@@ -7,13 +7,167 @@ import type {
   RegisterRequest,
   UserProfile,
 } from "@/api/client";
+import type { components } from "@/api/schema";
+
+type ProductDetail = components["schemas"]["ProductDetail"];
+type ProductSummary = components["schemas"]["ProductSummary"];
+type ProductPage = components["schemas"]["ProductPage"];
+type CreateProductRequest = components["schemas"]["CreateProductRequest"];
+type UpdateProductRequest = components["schemas"]["UpdateProductRequest"];
+type CreatePriceVersionRequest = components["schemas"]["CreatePriceVersionRequest"];
+type UploadLicenseKeysRequest = components["schemas"]["UploadLicenseKeysRequest"];
+type InventoryLedgerEntry = components["schemas"]["InventoryLedgerEntry"];
 
 const DEFAULT_USER: UserProfile = {
   id: "usr_01JX8A2B3C4D5E6F7G8H9J0K",
   email: "maya@example.com",
   display_name: "Maya Lin",
-  is_vendor: false,
+  is_vendor: true,
 };
+
+export const MOCK_PRODUCTS: ProductDetail[] = [
+  {
+    id: "prd_01JX8100000000000000000001",
+    vendor_id: "vnd_01JX7Z1A2B3C4D5E6F7G8H9J",
+    vendor_name: "ForgeWorks",
+    slug: "forge-profiler-pro",
+    name: "Forge Profiler Pro",
+    summary: "Low-overhead sampling profiler for Rust and Go binaries.",
+    description:
+      "Individual annual license key for Forge Profiler Pro CLI and flamegraph UI.",
+    category: "cli-tools",
+    state: "published",
+    version: 3,
+    available_keys: 42,
+    active_price_version: {
+      id: "pvr_01JX8100000000000000000010",
+      version: 2,
+      state: "published",
+      published_at: "2026-12-20T10:00:00Z",
+      tiers: [
+        {
+          id: "ptr_01JX81000000000000000101",
+          min_qty: 1,
+          unit_price: { amount: 4900, currency: "USD" },
+        },
+        {
+          id: "ptr_01JX81000000000000000102",
+          min_qty: 5,
+          unit_price: { amount: 3900, currency: "USD" },
+        },
+        {
+          id: "ptr_01JX81000000000000000103",
+          min_qty: 10,
+          unit_price: { amount: 2900, currency: "USD" },
+        },
+      ],
+    },
+  },
+  {
+    id: "prd_01JX8100000000000000000002",
+    vendor_id: "vnd_01JX7Z1A2B3C4D5E6F7G8H9J",
+    vendor_name: "ForgeWorks",
+    slug: "forge-trace-studio",
+    name: "Forge Trace Studio",
+    summary: "Distributed trace viewer for local development.",
+    description:
+      "Individual license key for Forge Trace Studio desktop client.",
+    category: "observability",
+    state: "draft",
+    version: 1,
+    available_keys: 12,
+    active_price_version: {
+      id: "pvr_01JX8100000000000000000020",
+      version: 1,
+      state: "draft",
+      published_at: null,
+      tiers: [
+        {
+          id: "ptr_01JX81000000000000000201",
+          min_qty: 2,
+          unit_price: { amount: 3500, currency: "USD" },
+        },
+        {
+          id: "ptr_01JX81000000000000000202",
+          min_qty: 10,
+          unit_price: { amount: 2500, currency: "USD" },
+        },
+      ],
+    },
+  },
+  {
+    id: "prd_01JX8100000000000000000003",
+    vendor_id: "vnd_01JX7Z999999999999999999",
+    vendor_name: "GridFoundry",
+    slug: "vectorgrid-kit",
+    name: "VectorGrid Icon & Diagram Kit",
+    summary: "Precision 1.5px technical icons and schematic grids.",
+    description:
+      "Per-seat commercial license for the full SVG and Figma library.",
+    category: "assets",
+    state: "published",
+    version: 2,
+    available_keys: 25,
+    active_price_version: {
+      id: "pvr_01JX8100000000000000000030",
+      version: 1,
+      state: "published",
+      published_at: "2026-12-22T14:00:00Z",
+      tiers: [
+        {
+          id: "ptr_01JX81000000000000000301",
+          min_qty: 1,
+          unit_price: { amount: 6400, currency: "USD" },
+        },
+        {
+          id: "ptr_01JX81000000000000000302",
+          min_qty: 3,
+          unit_price: { amount: 5200, currency: "USD" },
+        },
+        {
+          id: "ptr_01JX81000000000000000303",
+          min_qty: 8,
+          unit_price: { amount: 4100, currency: "USD" },
+        },
+      ],
+    },
+  },
+];
+
+function toSummary(detail: ProductDetail): ProductSummary {
+  return {
+    id: detail.id,
+    vendor_id: detail.vendor_id,
+    vendor_name: detail.vendor_name,
+    slug: detail.slug,
+    name: detail.name,
+    summary: detail.summary,
+    category: detail.category,
+    state: detail.state,
+    version: detail.version,
+    active_price_version: detail.active_price_version,
+  };
+}
+
+function paginate<T extends { id: string }>(
+  all: T[],
+  cursor: string | null,
+  limit: number,
+): { items: T[]; page: { next_cursor: string | null; has_more: boolean } } {
+  const startIdx = cursor
+    ? Math.max(0, all.findIndex((item) => item.id === cursor) + 1)
+    : 0;
+  const slice = all.slice(startIdx, startIdx + limit);
+  const hasMore = startIdx + limit < all.length;
+  const last = slice[slice.length - 1];
+  return {
+    items: slice,
+    page: {
+      next_cursor: hasMore && last ? last.id : null,
+      has_more: hasMore,
+    },
+  };
+}
 
 function makeAuthResponse(
   accessToken: string,
@@ -45,6 +199,19 @@ function problem(
   };
 }
 
+const LEDGER_ENTRIES: Record<string, InventoryLedgerEntry[]> = {
+  prd_01JX8100000000000000000002: [
+    {
+      id: "led_01JX8200000000000000000001",
+      product_id: "prd_01JX8100000000000000000002",
+      delta: 12,
+      reason: "VENDOR_UPLOAD",
+      reference_id: "idem_seed_01",
+      created_at: "2026-12-30T08:51:00Z",
+    },
+  ],
+};
+
 export const handlers = [
   http.get("/api/v1/auth/csrf", () => {
     const body: CsrfResponse = { csrf_token: "csrf_mock_token" };
@@ -73,7 +240,10 @@ export const handlers = [
     if (body.password.length < 12) {
       return HttpResponse.json(
         problem(422, "VALIDATION_ERROR", "Validation failed.", [
-          { field: "password", message: "Password must be at least 12 characters." },
+          {
+            field: "password",
+            message: "Password must be at least 12 characters.",
+          },
         ]),
         { status: 422 },
       );
@@ -115,5 +285,232 @@ export const handlers = [
       );
     }
     return HttpResponse.json(DEFAULT_USER, { status: 200 });
+  }),
+
+  http.get("/api/v1/catalog/products", ({ request }) => {
+    const url = new URL(request.url);
+    const category = url.searchParams.get("category");
+    const vendorId = url.searchParams.get("vendor_id");
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+
+    const filtered = MOCK_PRODUCTS.filter((p) => p.state === "published")
+      .filter((p) => (!category ? true : p.category === category))
+      .filter((p) => (!vendorId ? true : p.vendor_id === vendorId))
+      .map(toSummary);
+
+    const result: ProductPage = paginate(filtered, cursor, limit);
+    return HttpResponse.json(result, { status: 200 });
+  }),
+
+  http.get("/api/v1/catalog/products/:productId", ({ params }) => {
+    const product = MOCK_PRODUCTS.find(
+      (p) => p.id === params.productId && p.state === "published",
+    );
+    if (!product) {
+      return HttpResponse.json(
+        problem(404, "NOT_FOUND", "Product not found."),
+        { status: 404 },
+      );
+    }
+    return HttpResponse.json(product, { status: 200 });
+  }),
+
+  http.get("/api/v1/search", ({ request }) => {
+    const url = new URL(request.url);
+    const q = (url.searchParams.get("q") ?? "").toLowerCase();
+    const category = url.searchParams.get("category");
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+
+    const filtered = MOCK_PRODUCTS.filter((p) => p.state === "published")
+      .filter((p) => (!category ? true : p.category === category))
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          p.summary.toLowerCase().includes(q) ||
+          p.category.toLowerCase().includes(q),
+      )
+      .map(toSummary);
+
+    return HttpResponse.json(paginate(filtered, cursor, limit), { status: 200 });
+  }),
+
+  http.get("/api/v1/vendor/products", ({ request }) => {
+    const url = new URL(request.url);
+    const cursor = url.searchParams.get("cursor");
+    const limit = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+    const owned = MOCK_PRODUCTS.filter(
+      (p) => p.vendor_id === "vnd_01JX7Z1A2B3C4D5E6F7G8H9J",
+    ).map(toSummary);
+    return HttpResponse.json(paginate(owned, cursor, limit), { status: 200 });
+  }),
+
+  http.post("/api/v1/vendor/products", async ({ request }) => {
+    const body = (await request.json()) as CreateProductRequest;
+    const created: ProductDetail = {
+      id: `prd_01JX81${Date.now()}`,
+      vendor_id: "vnd_01JX7Z1A2B3C4D5E6F7G8H9J",
+      vendor_name: "ForgeWorks",
+      slug: body.slug,
+      name: body.name,
+      summary: body.summary,
+      description: body.description,
+      category: body.category,
+      state: "draft",
+      version: 1,
+      available_keys: 0,
+      active_price_version: null,
+    };
+    MOCK_PRODUCTS.unshift(created);
+    return HttpResponse.json(created, { status: 201 });
+  }),
+
+  http.patch("/api/v1/vendor/products/:productId", async ({ params, request }) => {
+    const product = MOCK_PRODUCTS.find((p) => p.id === params.productId);
+    if (!product) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Product not found."), {
+        status: 404,
+      });
+    }
+    const ifMatch = request.headers.get("If-Match");
+    if (ifMatch && ifMatch !== `v${product.version}`) {
+      return HttpResponse.json(
+        problem(
+          409,
+          "STALE_VERSION",
+          `Product was updated to v${product.version} elsewhere.`,
+        ),
+        { status: 409 },
+      );
+    }
+    const body = (await request.json()) as UpdateProductRequest;
+    if (body.name !== undefined) product.name = body.name;
+    if (body.summary !== undefined) product.summary = body.summary;
+    if (body.description !== undefined) product.description = body.description;
+    if (body.category !== undefined) product.category = body.category;
+    product.version += 1;
+    return HttpResponse.json(product, { status: 200 });
+  }),
+
+  http.post(
+    "/api/v1/vendor/products/:productId/price-versions",
+    async ({ params, request }) => {
+      const product = MOCK_PRODUCTS.find((p) => p.id === params.productId);
+      if (!product) {
+        return HttpResponse.json(
+          problem(404, "NOT_FOUND", "Product not found."),
+          { status: 404 },
+        );
+      }
+      const body = (await request.json()) as CreatePriceVersionRequest;
+      const nextVersion = (product.active_price_version?.version ?? 0) + 1;
+      const pv = {
+        id: `pvr_${Date.now()}`,
+        version: nextVersion,
+        state: "draft" as const,
+        published_at: null,
+        tiers: body.tiers.map((t, idx) => ({
+          id: `ptr_${Date.now()}_${idx}`,
+          min_qty: t.min_qty,
+          unit_price: t.unit_price,
+        })),
+      };
+      product.active_price_version = pv;
+      return HttpResponse.json(pv, { status: 201 });
+    },
+  ),
+
+  http.post("/api/v1/vendor/products/:productId/publish", ({ params }) => {
+    const product = MOCK_PRODUCTS.find((p) => p.id === params.productId);
+    if (!product) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Product not found."), {
+        status: 404,
+      });
+    }
+    if (!product.active_price_version || product.active_price_version.tiers.length === 0) {
+      return HttpResponse.json(
+        problem(422, "UNPROCESSABLE_ENTITY", "Add at least one price tier before publishing."),
+        { status: 422 },
+      );
+    }
+    product.state = "published";
+    product.version += 1;
+    product.active_price_version = {
+      ...product.active_price_version,
+      state: "published",
+      published_at: new Date().toISOString(),
+    };
+    return HttpResponse.json(product, { status: 200 });
+  }),
+
+  http.post(
+    "/api/v1/vendor/products/:productId/keys",
+    async ({ params, request }) => {
+      const idemKey = request.headers.get("Idempotency-Key");
+      if (!idemKey) {
+        return HttpResponse.json(
+          problem(400, "BAD_REQUEST", "Missing required Idempotency-Key header."),
+          { status: 400 },
+        );
+      }
+      const product = MOCK_PRODUCTS.find((p) => p.id === params.productId);
+      if (!product) {
+        return HttpResponse.json(
+          problem(404, "NOT_FOUND", "Product not found."),
+          { status: 404 },
+        );
+      }
+      const body = (await request.json()) as UploadLicenseKeysRequest;
+      product.available_keys += body.keys.length;
+      const entries = LEDGER_ENTRIES[product.id] ?? [];
+      entries.unshift({
+        id: `led_${Date.now()}`,
+        product_id: product.id,
+        delta: body.keys.length,
+        reason: "VENDOR_UPLOAD",
+        reference_id: idemKey,
+        created_at: new Date().toISOString(),
+      });
+      LEDGER_ENTRIES[product.id] = entries;
+      return HttpResponse.json(
+        {
+          product_id: product.id,
+          added_count: body.keys.length,
+          available_keys: product.available_keys,
+        },
+        { status: 201 },
+      );
+    },
+  ),
+
+  http.get("/api/v1/vendor/products/:productId/inventory", ({ params }) => {
+    const product = MOCK_PRODUCTS.find((p) => p.id === params.productId);
+    if (!product) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Product not found."), {
+        status: 404,
+      });
+    }
+    return HttpResponse.json(
+      {
+        product_id: product.id,
+        available_keys: product.available_keys,
+        reserved_keys: 0,
+        issued_keys: 0,
+      },
+      { status: 200 },
+    );
+  }),
+
+  http.get("/api/v1/vendor/products/:productId/inventory/ledger", ({ params }) => {
+    const productId = String(params.productId ?? "");
+    const entries = LEDGER_ENTRIES[productId] ?? [];
+    return HttpResponse.json(
+      {
+        items: entries,
+        page: { next_cursor: null, has_more: false },
+      },
+      { status: 200 },
+    );
   }),
 ];

@@ -14,9 +14,10 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: "/", label: "Crates", end: true },
+  { to: "/catalog", label: "Catalog" },
   { to: "/join", label: "Join by code" },
   { to: "/orders", label: "Orders" },
-  { to: "/host", label: "Host" },
+  { to: "/vendor", label: "Vendor" },
 ];
 
 function CrateMark() {

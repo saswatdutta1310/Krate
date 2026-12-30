@@ -3,6 +3,7 @@ import { ProtectedRoute } from "@/components/auth/protected-route";
 import { AppShell } from "@/components/layout/app-shell";
 import { AuthProvider } from "@/lib/auth";
 import { ThemeProvider } from "@/lib/theme";
+import { CatalogPage } from "@/pages/catalog-page";
 import { CrateDetailPage } from "@/pages/crate-detail-page";
 import { CratesPage } from "@/pages/crates-page";
 import { HostPage } from "@/pages/host-page";
@@ -20,6 +21,7 @@ export function App() {
           <Routes>
             <Route element={<AppShell />}>
               <Route index element={<CratesPage />} />
+              <Route path="catalog" element={<CatalogPage />} />
               <Route path="join" element={<JoinPage />} />
               <Route path="c/:code" element={<CrateDetailPage />} />
               <Route path="login" element={<LoginPage />} />
