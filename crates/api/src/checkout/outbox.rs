@@ -65,11 +65,13 @@ async fn fail_solo_payment(
 
     release_reserved_key(&mut tx, seat_id, &format!("fail:{payment_id}")).await?;
 
-    sqlx::query("UPDATE crate_seats SET status = 'DROPPED', left_at = clock_timestamp() WHERE id = $1")
-        .bind(seat_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| ApiError::internal("failed to drop seat"))?;
+    sqlx::query(
+        "UPDATE crate_seats SET status = 'DROPPED', left_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(seat_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to drop seat"))?;
 
     sqlx::query("UPDATE crates SET state = 'FAILED', version = version + 1 WHERE id = $1")
         .bind(crate_id)
@@ -175,88 +177,141 @@ pub async fn process_outbox_once(state: &AppState) -> Result<usize, ApiError> {
 
     let processed = jobs.len();
     for (job_id, topic, payload_val) in jobs {
-        if topic != "checkout.solo.settle" {
-            mark_outbox_done(state, job_id).await?;
-            continue;
-        }
-        let payload: SoloSettlePayload = serde_json::from_value(payload_val)
-            .map_err(|_| ApiError::internal("corrupt solo settle payload"))?;
-        let money = Money::try_new(payload.amount, &payload.currency)
-            .map_err(|_| ApiError::internal("invalid money in outbox payload"))?;
-
-        // External PSP authorize call happens strictly outside any open DB transaction.
-        let auth_res = state
-            .psp
-            .authorize(AuthorizeRequest {
-                payment_method_token: payload.payment_method_token.clone(),
-                amount: money.clone(),
-                idempotency_key: format!("authorize:{}", payload.payment_id),
-                hold_ttl_seconds: None,
-            })
-            .await;
-
-        let psp_payment = match auth_res {
-            Ok(p) => p,
-            Err(PspError::Timeout) => {
-                mark_payment_unknown(state, payload.payment_id).await?;
-                mark_outbox_done(state, job_id).await?;
-                continue;
-            }
-            Err(_) => {
-                fail_solo_payment(state, payload.payment_id, payload.seat_id, payload.crate_id)
-                    .await?;
-                mark_outbox_done(state, job_id).await?;
-                continue;
-            }
-        };
-
-        sqlx::query(
-            "UPDATE payments
-             SET state = 'AUTHORIZED', psp_payment_id = $2, updated_at = clock_timestamp()
-             WHERE id = $1",
-        )
-        .bind(payload.payment_id)
-        .bind(&psp_payment.psp_payment_id)
-        .execute(&state.pool)
-        .await
-        .map_err(|_| ApiError::internal("failed to save psp_payment_id"))?;
-
-        let cap_res = state
-            .psp
-            .capture(CaptureRequest {
-                psp_payment_id: psp_payment.psp_payment_id.clone(),
-                amount: money,
-                idempotency_key: format!("capture:{}", payload.payment_id),
-            })
-            .await;
-
-        match cap_res {
-            Ok(captured) => {
-                let cap_amount = captured
-                    .captured_amount
-                    .map(|m| m.amount)
-                    .unwrap_or(payload.amount);
-                settle_captured_solo(
-                    state,
-                    payload.payment_id,
-                    payload.order_id,
-                    payload.seat_id,
-                    payload.crate_id,
-                    cap_amount,
-                )
-                .await?;
-            }
-            Err(PspError::Timeout) => {
-                mark_payment_unknown(state, payload.payment_id).await?;
-            }
-            Err(_) => {
-                fail_solo_payment(state, payload.payment_id, payload.seat_id, payload.crate_id)
-                    .await?;
-            }
-        }
-
-        mark_outbox_done(state, job_id).await?;
+        execute_outbox_job(state, job_id, &topic, payload_val).await?;
     }
 
     Ok(processed)
+}
+
+pub async fn process_outbox_job(state: &AppState, outbox_id: i64) -> Result<(), ApiError> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::internal("failed to begin outbox job claim tx"))?;
+
+    let row = sqlx::query(
+        "SELECT id, topic, payload
+         FROM outbox
+         WHERE id = $1 AND state = 'PENDING'
+         FOR UPDATE SKIP LOCKED",
+    )
+    .bind(outbox_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|_| ApiError::internal("failed to claim outbox job"))?;
+
+    let Some(row) = row else {
+        tx.commit()
+            .await
+            .map_err(|_| ApiError::internal("failed to commit empty outbox claim"))?;
+        return Ok(());
+    };
+
+    let topic: String = row
+        .try_get("topic")
+        .map_err(|_| ApiError::internal("invalid outbox row"))?;
+    let payload: serde_json::Value = row
+        .try_get("payload")
+        .map_err(|_| ApiError::internal("invalid outbox row"))?;
+
+    sqlx::query("UPDATE outbox SET state = 'LOCKED', attempts = attempts + 1 WHERE id = $1")
+        .bind(outbox_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| ApiError::internal("failed to lock outbox job"))?;
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::internal("failed to commit outbox job claim"))?;
+
+    execute_outbox_job(state, outbox_id, &topic, payload).await
+}
+
+async fn execute_outbox_job(
+    state: &AppState,
+    job_id: i64,
+    topic: &str,
+    payload_val: serde_json::Value,
+) -> Result<(), ApiError> {
+    if topic != "checkout.solo.settle" {
+        mark_outbox_done(state, job_id).await?;
+        return Ok(());
+    }
+    let payload: SoloSettlePayload = serde_json::from_value(payload_val)
+        .map_err(|_| ApiError::internal("corrupt solo settle payload"))?;
+    let money = Money::try_new(payload.amount, &payload.currency)
+        .map_err(|_| ApiError::internal("invalid money in outbox payload"))?;
+
+    // External PSP authorize call happens strictly outside any open DB transaction.
+    let auth_res = state
+        .psp
+        .authorize(AuthorizeRequest {
+            payment_method_token: payload.payment_method_token.clone(),
+            amount: money.clone(),
+            idempotency_key: format!("authorize:{}", payload.payment_id),
+            hold_ttl_seconds: None,
+        })
+        .await;
+
+    let psp_payment = match auth_res {
+        Ok(p) => p,
+        Err(PspError::Timeout) => {
+            mark_payment_unknown(state, payload.payment_id).await?;
+            mark_outbox_done(state, job_id).await?;
+            return Ok(());
+        }
+        Err(_) => {
+            fail_solo_payment(state, payload.payment_id, payload.seat_id, payload.crate_id).await?;
+            mark_outbox_done(state, job_id).await?;
+            return Ok(());
+        }
+    };
+
+    sqlx::query(
+        "UPDATE payments
+         SET state = 'AUTHORIZED', psp_payment_id = $2, updated_at = clock_timestamp()
+         WHERE id = $1",
+    )
+    .bind(payload.payment_id)
+    .bind(&psp_payment.psp_payment_id)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| ApiError::internal("failed to save psp_payment_id"))?;
+
+    let cap_res = state
+        .psp
+        .capture(CaptureRequest {
+            psp_payment_id: psp_payment.psp_payment_id.clone(),
+            amount: money,
+            idempotency_key: format!("capture:{}", payload.payment_id),
+        })
+        .await;
+
+    match cap_res {
+        Ok(captured) => {
+            let cap_amount = captured
+                .captured_amount
+                .map(|m| m.amount)
+                .unwrap_or(payload.amount);
+            settle_captured_solo(
+                state,
+                payload.payment_id,
+                payload.order_id,
+                payload.seat_id,
+                payload.crate_id,
+                cap_amount,
+            )
+            .await?;
+        }
+        Err(PspError::Timeout) => {
+            mark_payment_unknown(state, payload.payment_id).await?;
+        }
+        Err(_) => {
+            fail_solo_payment(state, payload.payment_id, payload.seat_id, payload.crate_id).await?;
+        }
+    }
+
+    mark_outbox_done(state, job_id).await?;
+    Ok(())
 }

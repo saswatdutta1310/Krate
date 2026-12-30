@@ -23,7 +23,7 @@ use crate::idempotency::{
 use crate::inventory::reservation::reserve_available_key;
 use crate::state::AppState;
 
-use self::outbox::{process_outbox_once, SoloSettlePayload};
+use self::outbox::{process_outbox_job, SoloSettlePayload};
 
 const CROCKFORD_ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -305,12 +305,13 @@ pub async fn solo_checkout(
     })
     .map_err(|_| ApiError::internal("failed to serialize outbox payload"))?;
 
-    sqlx::query(
+    let outbox_id: i64 = sqlx::query_scalar(
         "INSERT INTO outbox (demo_id, topic, payload, state)
-         VALUES (NULL, 'checkout.solo.settle', $1, 'PENDING')",
+         VALUES (NULL, 'checkout.solo.settle', $1, 'PENDING')
+         RETURNING id",
     )
     .bind(&outbox_payload)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|_| ApiError::internal("failed to enqueue outbox job"))?;
 
@@ -319,7 +320,7 @@ pub async fn solo_checkout(
         .map_err(|_| ApiError::internal("failed to commit solo checkout"))?;
 
     // Process outbox outside the transaction so no external PSP call runs inside a DB tx.
-    process_outbox_once(&state).await?;
+    process_outbox_job(&state, outbox_id).await?;
 
     let summary = load_order_summary(&state.pool, order_id).await?;
 
