@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { InventoryPanel } from "@/components/vendor/inventory-panel";
 import { StaleConflictDialog } from "@/components/vendor/stale-conflict-dialog";
 import { TierEditor } from "@/components/vendor/tier-editor";
 import { useAuth } from "@/lib/auth-context";
@@ -437,6 +438,17 @@ export function VendorConsolePage() {
                   onSaved={(pv) => {
                     setSelectedDetail((prev) =>
                       prev ? { ...prev, active_price_version: pv } : prev,
+                    );
+                  }}
+                />
+
+                <InventoryPanel
+                  product={selectedDetail}
+                  onPublished={(updated) => {
+                    setSelectedDetail(updated);
+                    setLoadedVersion(updated.version);
+                    setProducts((prev) =>
+                      prev.map((p) => (p.id === updated.id ? updated : p)),
                     );
                   }}
                 />
