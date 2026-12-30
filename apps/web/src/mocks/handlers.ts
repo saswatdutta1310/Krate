@@ -710,6 +710,81 @@ export const handlers = [
       );
     }
     const crateId = String(params.crateId ?? "crt_1");
+    const target = MOCK_CRATES.find((c) => c.id === crateId);
+    if (target) {
+      if (target.state !== "OPEN") {
+        return HttpResponse.json(
+          problem(409, "CRATE_NOT_OPEN", "Crate is no longer open for joining."),
+          { status: 409 },
+        );
+      }
+      if (target.authorized_seats >= target.max_seats) {
+        return HttpResponse.json(
+          problem(409, "CRATE_FULL", "All seats in this crate are already filled."),
+          { status: 409 },
+        );
+      }
+      const alreadyJoined = target.seats.some(
+        (s) =>
+          s.user_id === DEFAULT_USER.id &&
+          (s.payment_state === "AUTHORIZED" || s.payment_state === "AUTHORIZING"),
+      );
+      if (alreadyJoined) {
+        return HttpResponse.json(
+          problem(409, "ALREADY_JOINED", "You already hold a seat in this crate."),
+          { status: 409 },
+        );
+      }
+
+      const orderId = `ord_${Date.now()}`;
+      const paymentId = `pay_${Date.now()}`;
+      const seatId = `set_${Date.now()}`;
+      const newSeat = {
+        id: seatId,
+        crate_id: target.id,
+        user_id: DEFAULT_USER.id,
+        payment_id: paymentId,
+        payment_state: "AUTHORIZED" as const,
+        authorized_amount: target.promised_max_unit_price,
+        captured_amount: null,
+        joined_at: new Date().toISOString(),
+      };
+      target.seats.push(newSeat);
+      target.authorized_seats += 1;
+      target.version += 1;
+      const sortedTiers = [...target.tiers].sort((a, b) => a.min_qty - b.min_qty);
+      for (const tier of sortedTiers) {
+        if (tier.min_qty <= target.authorized_seats) {
+          target.current_unit_price = tier.unit_price;
+        }
+      }
+      if (target.authorized_seats >= target.max_seats) {
+        target.state = "LOCKED";
+      }
+
+      MOCK_ORDERS.unshift({
+        id: orderId,
+        crate_id: target.id,
+        seat_id: seatId,
+        user_id: DEFAULT_USER.id,
+        product_name: target.product_name,
+        authorized_amount: target.promised_max_unit_price,
+        final_amount: null,
+        payment_state: "AUTHORIZED",
+        created_at: new Date().toISOString(),
+      });
+
+      return HttpResponse.json(
+        {
+          crate: target,
+          seat: newSeat,
+          order_id: orderId,
+          payment_id: paymentId,
+        },
+        { status: 201 },
+      );
+    }
+
     const orderId = `ord_${Date.now()}`;
     const paymentId = `pay_${Date.now()}`;
     const seatId = `set_${Date.now()}`;
@@ -760,6 +835,80 @@ export const handlers = [
       },
       { status: 201 },
     );
+  }),
+
+  http.delete("/api/v1/crates/:crateId/seats/me", ({ params, request }) => {
+    const idemKey = request.headers.get("Idempotency-Key");
+    if (!idemKey) {
+      return HttpResponse.json(
+        problem(400, "BAD_REQUEST", "Missing required Idempotency-Key header."),
+        { status: 400 },
+      );
+    }
+    const target = MOCK_CRATES.find((c) => c.id === params.crateId);
+    if (!target) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Crate not found."), {
+        status: 404,
+      });
+    }
+    if (target.state !== "OPEN") {
+      return HttpResponse.json(
+        problem(409, "CRATE_NOT_OPEN", "Cannot leave a crate that is not open."),
+        { status: 409 },
+      );
+    }
+    const seatIdx = target.seats.findIndex(
+      (s) =>
+        s.user_id === DEFAULT_USER.id &&
+        (s.payment_state === "AUTHORIZED" || s.payment_state === "AUTHORIZING"),
+    );
+    if (seatIdx === -1) {
+      return HttpResponse.json(
+        problem(404, "NOT_FOUND", "No active seat found for user."),
+        { status: 404 },
+      );
+    }
+    target.seats.splice(seatIdx, 1);
+    target.authorized_seats = Math.max(0, target.authorized_seats - 1);
+    target.version += 1;
+    const sortedTiers = [...target.tiers].sort((a, b) => a.min_qty - b.min_qty);
+    let nextPrice = sortedTiers[0]?.unit_price ?? target.promised_max_unit_price;
+    for (const tier of sortedTiers) {
+      if (tier.min_qty <= target.authorized_seats) {
+        nextPrice = tier.unit_price;
+      }
+    }
+    target.current_unit_price = nextPrice;
+    return HttpResponse.json(target, { status: 200 });
+  }),
+
+  http.post("/api/v1/crates/:crateId/cancel", ({ params, request }) => {
+    const idemKey = request.headers.get("Idempotency-Key");
+    if (!idemKey) {
+      return HttpResponse.json(
+        problem(400, "BAD_REQUEST", "Missing required Idempotency-Key header."),
+        { status: 400 },
+      );
+    }
+    const target = MOCK_CRATES.find((c) => c.id === params.crateId);
+    if (!target) {
+      return HttpResponse.json(problem(404, "NOT_FOUND", "Crate not found."), {
+        status: 404,
+      });
+    }
+    if (target.state !== "OPEN") {
+      return HttpResponse.json(
+        problem(409, "CRATE_NOT_OPEN", "Only OPEN crates can be cancelled."),
+        { status: 409 },
+      );
+    }
+    target.state = "CANCELLED";
+    target.authorized_seats = 0;
+    target.version += 1;
+    for (const seat of target.seats) {
+      seat.payment_state = "VOIDED";
+    }
+    return HttpResponse.json(target, { status: 200 });
   }),
 
   http.get("/api/v1/checkout/orders", ({ request }) => {

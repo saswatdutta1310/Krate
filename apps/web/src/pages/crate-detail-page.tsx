@@ -2,11 +2,13 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { Check, Copy, Share2 } from "lucide-react";
 import { apiClient, toApiError } from "@/api/client";
-import { CrateSlotGrid, type CrateSlot } from "@/components/crate/crate-slot-grid";
+import { CrateJoinPanel } from "@/components/crate/crate-join-panel";
+import { CrateSlotGrid } from "@/components/crate/crate-slot-grid";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth-context";
 import {
+  buildCrateSlots,
   computeRemainingSeconds,
   describeCrateState,
   normalizeCrateCode,
@@ -20,7 +22,7 @@ export function CrateDetailPage() {
   const { code = "" } = useParams();
   const normalizedCode = normalizeCrateCode(code);
   const location = useLocation();
-  const { status: authStatus } = useAuth();
+  const { status: authStatus, user } = useAuth();
 
   const [preview, setPreview] = useState<CratePreview | null>(null);
   const [detail, setDetail] = useState<CrateDetail | null>(null);
@@ -185,14 +187,7 @@ export function CrateDetailPage() {
     serverOffsetMs,
     nowMs,
   );
-  const slots: CrateSlot[] = Array.from(
-    { length: activeCrate.authorized_seats },
-    (_, idx) => ({
-      index: idx + 1,
-      state: activeCrate.state === "COMPLETED" ? "captured" : "authorized",
-      label: "SEAT",
-    }),
-  );
+  const slots = buildCrateSlots(activeCrate, user?.id);
 
   return (
     <div className="space-y-6">
@@ -262,17 +257,25 @@ export function CrateDetailPage() {
             minSeats={activeCrate.min_seats}
             slots={slots}
           />
-          {authStatus !== "authenticated" && activeCrate.state === "OPEN" && (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4">
-              <p className="text-sm text-ink-muted">
-                Sign in to claim a seat and authorize your hold.
-              </p>
-              <Button asChild size="sm">
-                <Link to="/login" state={{ from: location }}>
-                  Sign in to join
-                </Link>
-              </Button>
-            </div>
+          {authStatus === "authenticated" && user ? (
+            <CrateJoinPanel
+              crate={activeCrate}
+              currentUserId={user.id}
+              onUpdated={loadCrate}
+            />
+          ) : (
+            activeCrate.state === "OPEN" && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4">
+                <p className="text-sm text-ink-muted">
+                  Sign in to claim a seat and authorize your hold.
+                </p>
+                <Button asChild size="sm">
+                  <Link to="/login" state={{ from: location }}>
+                    Sign in to join
+                  </Link>
+                </Button>
+              </div>
+            )
           )}
         </div>
 

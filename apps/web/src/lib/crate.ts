@@ -1,4 +1,5 @@
 import type { components } from "@/api/schema";
+import type { CrateSlot, SlotState } from "@/components/crate/crate-slot-grid";
 
 export type CrateState = components["schemas"]["CrateState"];
 export type CrateSummary = components["schemas"]["CrateSummary"];
@@ -73,4 +74,90 @@ export function describeCrateState(state: CrateState): CrateStatePresentation {
     case "FAILED":
       return { label: "FAILED", badgeVariant: "danger", isTerminal: true };
   }
+}
+
+function isCrateDetail(
+  crate: CratePreview | CrateDetail,
+): crate is CrateDetail {
+  return "seats" in crate && Array.isArray(crate.seats);
+}
+
+const ACTIVE_SEAT_STATES = new Set<SeatSummary["payment_state"]>([
+  "AUTHORIZING",
+  "AUTHORIZED",
+  "CAPTURING",
+  "CAPTURED",
+]);
+
+export function findMyActiveSeat(
+  crate: CratePreview | CrateDetail,
+  currentUserId?: string | null,
+): SeatSummary | null {
+  if (!currentUserId || !isCrateDetail(crate)) {
+    return null;
+  }
+  return (
+    crate.seats.find(
+      (seat) =>
+        seat.user_id === currentUserId &&
+        ACTIVE_SEAT_STATES.has(seat.payment_state),
+    ) ?? null
+  );
+}
+
+export function buildCrateSlots(
+  crate: CratePreview | CrateDetail,
+  currentUserId?: string | null,
+): CrateSlot[] {
+  if (!isCrateDetail(crate)) {
+    return Array.from({ length: crate.authorized_seats }, (_, idx) => ({
+      index: idx + 1,
+      state: crate.state === "COMPLETED" ? "captured" : "authorized",
+      label: "SEAT",
+    }));
+  }
+
+  const activeSeats = [...crate.seats]
+    .filter((seat) => ACTIVE_SEAT_STATES.has(seat.payment_state))
+    .sort((a, b) => Date.parse(a.joined_at) - Date.parse(b.joined_at));
+
+  const slots: CrateSlot[] = activeSeats.map((seat, idx) => {
+    let state: SlotState = "authorized";
+    if (seat.payment_state === "CAPTURED") {
+      state = "captured";
+    } else if (
+      seat.payment_state === "AUTHORIZING" ||
+      seat.payment_state === "CAPTURING"
+    ) {
+      state = "authorizing";
+    }
+
+    let label = "SEAT";
+    if (currentUserId && seat.user_id === currentUserId) {
+      label = "YOU";
+    } else if (seat.user_id === crate.host_id) {
+      label = "HOST";
+    } else if (state === "authorizing") {
+      label = "HOLD";
+    }
+
+    return {
+      index: idx + 1,
+      state,
+      label,
+    };
+  });
+
+  // If an SSE update incremented authorized_seats before full detail refetch completes,
+  // pad remaining authorized slots up to authorized_seats.
+  const targetCount = Math.min(crate.max_seats, crate.authorized_seats);
+  while (slots.length < targetCount) {
+    slots.push({
+      index: slots.length + 1,
+      state: crate.state === "COMPLETED" ? "captured" : "authorized",
+      label: "SEAT",
+    });
+  }
+
+  return slots;
 }
