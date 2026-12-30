@@ -2,16 +2,16 @@ pub mod public;
 pub mod search;
 pub mod vendor;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MoneyDto {
     pub amount: i64,
     pub currency: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PriceTierDto {
     pub id: Uuid,
     pub min_qty: i32,

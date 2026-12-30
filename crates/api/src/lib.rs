@@ -2,6 +2,7 @@ pub mod auth;
 pub mod catalog;
 pub mod checkout;
 pub mod config;
+pub mod crates;
 pub mod error;
 pub mod idempotency;
 pub mod inventory;
@@ -82,6 +83,15 @@ pub fn build_router(state: AppState) -> Router {
             get(inventory::list_inventory_ledger),
         )
         .route("/api/v1/checkout/solo", post(checkout::solo_checkout))
+        .route(
+            "/api/v1/crates",
+            get(crates::list_crates).post(crates::create_crate),
+        )
+        .route(
+            "/api/v1/crates/code/{code}",
+            get(crates::preview_crate_by_code),
+        )
+        .route("/api/v1/crates/{crateId}", get(crates::get_crate_detail))
         .route("/api/v1/checkout/orders", get(checkout::list_orders))
         .route(
             "/api/v1/checkout/orders/{orderId}",

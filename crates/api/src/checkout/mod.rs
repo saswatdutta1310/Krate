@@ -58,7 +58,7 @@ pub struct OrderPageDto {
     pub page: PageInfoDto,
 }
 
-fn generate_crate_code() -> String {
+pub fn generate_crate_code() -> String {
     let mut rng = rand::thread_rng();
     (0..6)
         .map(|_| {

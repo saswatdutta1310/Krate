@@ -1,0 +1,298 @@
+use api::build_router;
+use api::config::Config;
+use api::state::AppState;
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
+use axum::http::{Request, StatusCode};
+use http_body_util::BodyExt;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+async fn setup() -> Option<(PgPool, AppState)> {
+    let Ok(url) = std::env::var("DATABASE_URL") else {
+        eprintln!("DATABASE_URL not set; skipping crate integration tests");
+        return None;
+    };
+    let pool = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&url)
+        .await
+        .expect("connect to DATABASE_URL");
+
+    sqlx::migrate!("../../migrations")
+        .run(&pool)
+        .await
+        .expect("run migrations");
+
+    let mut config = Config::from_env().expect("config");
+    config.auth_rate_limit_per_minute = 500;
+    config.jwt_secret = "crate-test-jwt-secret".to_string();
+    config.key_encryption_secret = "crate-test-key-secret".to_string();
+
+    let state = AppState::new(pool.clone(), config);
+    Some((pool, state))
+}
+
+async fn body_json(resp: axum::response::Response) -> Value {
+    let bytes = resp.into_body().collect().await.expect("body").to_bytes();
+    serde_json::from_slice(&bytes).expect("json")
+}
+
+async fn register_user(app: &axum::Router, tag: &str) -> (Uuid, String) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let email = format!("crate-user-{tag}-{suffix}@example.com");
+    let reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": email,
+                        "password": "correct-horse-battery-staple",
+                        "display_name": format!("User {tag}")
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(reg.status(), StatusCode::CREATED);
+    let body = body_json(reg).await;
+    let user_id = Uuid::parse_str(body["user"]["id"].as_str().expect("id")).expect("uuid");
+    let jwt = body["access_token"].as_str().expect("jwt").to_string();
+    (user_id, jwt)
+}
+
+async fn seed_product_with_tiers(
+    pool: &PgPool,
+    owner_user_id: Uuid,
+    tiers: &[(i32, i64)],
+    key_count: usize,
+) -> Uuid {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let vendor_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO vendors (id, owner_user_id, slug, name) VALUES ($1, $2, $3, $4)")
+        .bind(vendor_id)
+        .bind(owner_user_id)
+        .bind(format!("vnd-{suffix}"))
+        .bind(format!("Vendor {suffix}"))
+        .execute(pool)
+        .await
+        .expect("insert vendor");
+
+    let product_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO products (id, vendor_id, slug, name, summary, description, category, state, version)
+         VALUES ($1, $2, $3, $4, 'Crate test product', 'Full description.', 'cli-tools', 'draft', 1)",
+    )
+    .bind(product_id)
+    .bind(vendor_id)
+    .bind(format!("prd-{suffix}"))
+    .bind(format!("Crate Tool {suffix}"))
+    .execute(pool)
+    .await
+    .expect("insert product");
+
+    let pv_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO price_versions (id, product_id, version, state, published_at)
+         VALUES ($1, $2, 1, 'draft', NULL)",
+    )
+    .bind(pv_id)
+    .bind(product_id)
+    .execute(pool)
+    .await
+    .expect("insert pv");
+
+    for &(min_qty, amount) in tiers {
+        sqlx::query(
+            "INSERT INTO price_tiers (id, price_version_id, min_qty, unit_price_amount, currency)
+             VALUES ($1, $2, $3, $4, 'USD')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(pv_id)
+        .bind(min_qty)
+        .bind(amount)
+        .execute(pool)
+        .await
+        .expect("insert tier");
+    }
+
+    sqlx::query(
+        "UPDATE price_versions SET state = 'published', published_at = clock_timestamp() WHERE id = $1",
+    )
+    .bind(pv_id)
+    .execute(pool)
+    .await
+    .expect("publish pv");
+
+    sqlx::query(
+        "UPDATE products SET state = 'published', active_price_version_id = $1 WHERE id = $2",
+    )
+    .bind(pv_id)
+    .bind(product_id)
+    .execute(pool)
+    .await
+    .expect("publish product");
+
+    for i in 0..key_count {
+        sqlx::query(
+            "INSERT INTO license_keys (id, product_id, key_value, state)
+             VALUES ($1, $2, $3, 'AVAILABLE')",
+        )
+        .bind(Uuid::new_v4())
+        .bind(product_id)
+        .bind(format!("enc:v1:key-{suffix}-{i}"))
+        .execute(pool)
+        .await
+        .expect("insert key");
+    }
+
+    product_id
+}
+
+#[tokio::test]
+async fn create_preview_list_and_detail_crate() {
+    let Some((pool, state)) = setup().await else {
+        return;
+    };
+    let app = build_router(state);
+    let (host_id, host_jwt) = register_user(&app, "host").await;
+    let (_, outsider_jwt) = register_user(&app, "outsider").await;
+
+    let product_id = seed_product_with_tiers(&pool, host_id, &[(2, 4900), (5, 3900)], 5).await;
+
+    // First tier min_qty (2) > min_seats (1) -> 422.
+    let bad_min_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", format!("crate-bad-{}", Uuid::new_v4()))
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "product_id": product_id,
+                        "min_seats": 1,
+                        "max_seats": 5,
+                        "duration_hours": 24
+                    })
+                    .to_string(),
+                ))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(bad_min_resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Valid crate creation -> 201 with 6-char Crockford code.
+    let idem_key = format!("crate-create-{}", Uuid::new_v4());
+    let create_payload = json!({
+        "product_id": product_id,
+        "min_seats": 5,
+        "max_seats": 10,
+        "duration_hours": 24
+    })
+    .to_string();
+
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", &idem_key)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload.clone()))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created = body_json(create_resp).await;
+    let crate_id = created["id"].as_str().expect("crate id");
+    let code = created["code"].as_str().expect("code");
+    assert_eq!(code.len(), 6);
+    assert_eq!(created["state"], "OPEN");
+    assert_eq!(created["promised_max_unit_price"]["amount"], 3900);
+    assert_eq!(created["current_unit_price"]["amount"], 3900);
+
+    // Idempotency replay returns same crate.
+    let replay_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/crates")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .header("idempotency-key", &idem_key)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(create_payload))
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(replay_resp.status(), StatusCode::CREATED);
+    assert_eq!(body_json(replay_resp).await["id"], crate_id);
+
+    // Public preview by code (no auth).
+    let preview_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/crates/code/{code}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(preview_resp.status(), StatusCode::OK);
+    let preview = body_json(preview_resp).await;
+    assert_eq!(preview["id"], crate_id);
+    assert_eq!(preview["tiers"].as_array().expect("tiers").len(), 2);
+
+    // Host can list and view detail; outsider gets 403 on detail.
+    let list_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/crates?state=OPEN")
+                .header(AUTHORIZATION, format!("Bearer {host_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(list_resp.status(), StatusCode::OK);
+    let list_body = body_json(list_resp).await;
+    assert!(list_body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .any(|c| c["id"] == crate_id));
+
+    let outsider_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/crates/{crate_id}"))
+                .header(AUTHORIZATION, format!("Bearer {outsider_jwt}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await
+        .expect("resp");
+    assert_eq!(outsider_resp.status(), StatusCode::FORBIDDEN);
+}
