@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod catalog;
 pub mod config;
 pub mod error;
 pub mod middleware;
@@ -39,6 +40,14 @@ pub fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route(
+            "/api/v1/vendor/products",
+            get(catalog::vendor::list_vendor_products).post(catalog::vendor::create_product),
+        )
+        .route(
+            "/api/v1/vendor/products/{productId}",
+            axum::routing::patch(catalog::vendor::update_product),
+        )
         .merge(auth_routes)
         .layer(from_fn(request_id_middleware))
         .with_state(state)

@@ -71,6 +71,18 @@ impl ApiError {
         }
     }
 
+    pub fn not_found(code: &'static str, detail: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::NOT_FOUND,
+            code,
+            title: "Not Found",
+            problem_type: "https://stackcrate.dev/problems/not-found",
+            detail: detail.into(),
+            errors: Vec::new(),
+            retry_after_seconds: None,
+        }
+    }
+
     pub fn conflict(code: &'static str, detail: impl Into<String>) -> Self {
         Self {
             status: StatusCode::CONFLICT,
