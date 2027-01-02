@@ -11,11 +11,6 @@ For the full product and concurrency specification, see [docs/SPEC.md](docs/SPEC
 - **Status:** Pending cloud deployment (no live URL is provisioned yet; see [deploy/README.md](deploy/README.md) for Fly.io, Render, and Railway target configurations and trade-offs).
 - **Local interactive demo:** Start the stack locally and click **Try the demo** on `/` to launch a seeded group crate with persona switching (`Buyer`, `Teammate`, `Vendor`), the live **X-Ray** timeline drawer, and the **Break It** failure lab.
 
-## Screenshots
-
-| Crates Overview (`/`) | Catalog Search (`/catalog`) | Demo Crate & X-Ray Drawer (`/c/:code`) |
-| --- | --- | --- |
-| ![Crates overview](docs/screenshots/landing.png) | ![Catalog search](docs/screenshots/catalog.png) | ![Demo crate and X-Ray drawer](docs/screenshots/crate-xray.png) |
 
 ## Architecture
 
